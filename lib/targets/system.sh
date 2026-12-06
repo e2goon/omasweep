@@ -104,7 +104,7 @@ downloads_dir() {
 downloads_find() {
   local dir
   dir=$(downloads_dir)
-  [[ -d $dir ]] || return 0
+  [[ -d $dir ]] && path_confined "$dir" 0 || return 0
   find "$dir" -maxdepth 1 -type f "$@" 2>/dev/null
 }
 
@@ -119,7 +119,13 @@ INSTALLER_TESTS=(\( -name '*.deb' -o -name '*.rpm' -o -name '*.pkg.tar.*' -o -na
   -o -name '*.exe' -o -name '*.msi' \) -mtime +"$OMS_STALE_DAYS" -ctime +"$OMS_STALE_DAYS")
 
 scan_installers() {
-  mapfile -t INSTALLERS < <(downloads_find "${INSTALLER_TESTS[@]}")
+  local file
+  INSTALLERS=()
+  while IFS= read -r file; do
+    path_confined "$file" 0 || continue
+    path_covered "$file" && continue
+    INSTALLERS+=("$file")
+  done < <(downloads_find "${INSTALLER_TESTS[@]}")
   ((${#INSTALLERS[@]})) || return 1
   SCAN_BYTES=$(size_of "${INSTALLERS[@]}")
   local names=("${INSTALLERS[@]##*/}")
@@ -147,6 +153,8 @@ scan_partial-downloads() {
   local file
   PARTIALS=()
   while IFS= read -r file; do
+    path_confined "$file" 0 || continue
+    path_covered "$file" && continue
     # psmisc fuser treats "--" as a usage error, so pass the absolute path alone.
     fuser -s "$file" 2>/dev/null || PARTIALS+=("$file")
   done < <(downloads_find "${PARTIAL_TESTS[@]}")

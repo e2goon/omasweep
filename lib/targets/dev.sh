@@ -143,6 +143,7 @@ exe_in_use() {
 old_versions() {
   local dir=$1 link=$2 active top others=() entry resolved
   [[ -d $dir && -L $link ]] || return 0
+  path_confined "$dir" 0 || return 0
   active=$(readlink -f "$link")
   [[ -e $active && $active == "$dir"/* ]] || return 0
   top=${active#"$dir"/}
@@ -151,6 +152,8 @@ old_versions() {
   ((${#others[@]} > 1)) || return 0
   proc_exes_snapshot
   for entry in "${others[@]:1}"; do
+    path_covered "$entry" && continue
+    has_nested_mount "$entry" && continue
     resolved=$(readlink -f -- "$entry" 2>/dev/null || printf '%s' "$entry")
     exe_in_use "$entry" "$resolved" && continue
     OLD_VERSIONS+=("$entry")
@@ -221,7 +224,7 @@ go_clean() {
 
 go_cache_scan() {
   local dir=$1
-  [[ -d $dir && ! -L $dir ]] && path_safe "$dir" && ! path_covered "$dir" && ! has_nested_mount "$dir" || return 1
+  [[ -d $dir && ! -L $dir ]] && path_confined "$dir" 0 && ! path_covered "$dir" && ! has_nested_mount "$dir" || return 1
   SCAN_BYTES=$(size_of "$dir")
 }
 
@@ -270,6 +273,7 @@ scan_editor-extensions() {
   for spec in "${EDITOR_EXT_SPECS[@]}"; do
     IFS='|' read -r root label busy <<<"$spec"
     [[ -d $root && ! -L $root && -f $root/.obsolete && ! -L $root/.obsolete ]] || continue
+    path_confined "$root" 0 || continue
     if busy_spec "$busy"; then
       open+=("$label")
       continue
@@ -277,7 +281,7 @@ scan_editor-extensions() {
     while IFS= read -r key; do
       [[ $key =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]] || continue
       [[ -d $root/$key && ! -L $root/$key ]] || continue
-      path_safe "$root/$key" || continue
+      path_confined "$root/$key" 0 || continue
       path_covered "$root/$key" && continue
       has_nested_mount "$root/$key" && continue
       OBSOLETE_EXTENSIONS+=("$root/$key")
@@ -312,7 +316,7 @@ OH_MY_ZSH_ITEMS=()
 scan_oh-my-zsh() {
   local dir="$HOME/.oh-my-zsh/cache" child
   OH_MY_ZSH_ITEMS=()
-  [[ -d $dir && ! -L $dir ]] && path_safe "$dir" && ! path_covered "$dir" && ! has_nested_mount "$dir" || return 1
+  [[ -d $dir && ! -L $dir ]] && path_confined "$dir" 0 && ! path_covered "$dir" && ! has_nested_mount "$dir" || return 1
   shopt -s nullglob dotglob
   for child in "$dir"/*; do
     [[ ${child##*/} == completions ]] && continue

@@ -137,9 +137,11 @@ podman_collect_prunable() {
         ($r | split("@")[1] // "") as $rdigest |
         (startswith("ghcr.io/omacom/omarchy-local-ai/") or . == $r or ($rdigest != "" and endswith("@" + $rdigest)));
       def is_local_ai:
-        ((.Names // []) + (.RepoDigests // []) + ([.Repository // empty])) as $all |
-        any($all[]; . != "" and (startswith("ghcr.io/omacom/omarchy-local-ai/") or any($ref_list[]; . as $r | ($all | any(ref_match($r))))));
-      .[] |
+        ((.Names // []) + (.RepoDigests // []) + (.RepoTags // []) + ([.Repository // empty])
+          | map(select(type == "string" and length > 0))) as $all |
+        any($all[]; startswith("ghcr.io/omacom/omarchy-local-ai/")) or
+        any($ref_list[]; . as $r | any($all[]; ref_match($r)));
+      (. // [])[] |
       ((.Id // "") | norm_id) as $nid |
       select($nid != "" and ($used_list | index($nid) | not) and (is_local_ai | not)) |
       "\(.Id)\t\(.Size // 0)"

@@ -516,6 +516,13 @@ find "$SANDBOX/Work/busyproj" -exec touch -h -d '90 days ago' {} +
 blob "$SANDBOX/Work/mountproj/package.json" 10
 blob "$SANDBOX/Work/mountproj/node_modules/x.js" 10000
 find "$SANDBOX/Work/mountproj" -exec touch -h -d '90 days ago' {} +
+blob "$SANDBOX/Work/cleanproj/package.json" 10
+blob "$SANDBOX/Work/cleanproj/node_modules/x.js" 10000
+find "$SANDBOX/Work/cleanproj" -exec touch -h -d '90 days ago' {} +
+blob "$SANDBOX/Work/monorepo/packages/web/package.json" 10
+blob "$SANDBOX/Work/monorepo/packages/web/node_modules/x.js" 10000
+printf 'workspaces:\n  - packages/*\n' >"$SANDBOX/Work/monorepo/pnpm-workspace.yaml"
+find "$SANDBOX/Work/monorepo" -exec touch -h -d '90 days ago' {} +
 blob "$SANDBOX/.cache/thumbnails/mounted/file" 10000
 printf '1 1 0:1 / %s rw - ext4 /dev/sda1 rw\n' "$SANDBOX/Work/mountproj/node_modules" >"$WORK/mountinfo"
 printf '2 1 0:1 / %s rw - ext4 /dev/sda1 rw\n' "$SANDBOX/.cache/thumbnails/mounted" >>"$WORK/mountinfo"
@@ -541,7 +548,7 @@ fi
 EOF
 
 OMS_TEST_MOUNTINFO="$WORK/mountinfo" \
-  OMS_TEST_PROJECT_PROC_PATHS="$SANDBOX/Work/busyproj" \
+  OMS_TEST_PROJECT_PROC_PATHS="$SANDBOX/Work/busyproj"$'\n'"$SANDBOX/Work/monorepo" \
   OMS_TEST_PROC_EXES="$SANDBOX/.local/share/claude/versions/1.0.0" \
   OMS_PROJECT_DIRS="$SANDBOX/Work:$SANDBOX/Dropbox" \
   GOFLAGS="-mod=readonly" \
@@ -574,6 +581,8 @@ check "obsolete VS Code extension is removed and active extension stays" test ! 
 check "cloud sync project is skipped" test -d "$SANDBOX/Dropbox/proj/node_modules"
 check "project in use by a process is skipped" test -d "$SANDBOX/Work/busyproj/node_modules"
 check "project with nested mount is skipped" test -d "$SANDBOX/Work/mountproj/node_modules"
+check "sibling project without mount still cleans when another project has mount" test ! -e "$SANDBOX/Work/cleanproj/node_modules"
+check "monorepo workspace root in proc paths protects subpackage artifacts" test -d "$SANDBOX/Work/monorepo/packages/web/node_modules"
 check "cache folder with nested mount is skipped" test -f "$SANDBOX/.cache/thumbnails/mounted/file"
 check "running old AI CLI version in PROC_EXES is preserved" test -f "$SANDBOX/.local/share/claude/versions/1.0.0"
 
@@ -668,6 +677,63 @@ check "Firefox cache under mozilla/firefox is cleaned" test ! -e "$SANDBOX/.cach
 check "other folders under ~/.cache/mozilla survive" test -f "$SANDBOX/.cache/mozilla/other/keep"
 check "RubyGems specs cache is cleaned" test ! -e "$SANDBOX/.gem/specs/rubygems.org%443"
 check "Hex cache is cleaned" test ! -e "$SANDBOX/.hex/cache/hex"
+
+printf '\nIntermediate symlink & no-follow safety\n'
+seed
+rm -rf "$SANDBOX/.cache/chromium" "$SANDBOX/.config/chromium"
+blob "$OUTSIDE/linked-browser/Default/GPUCache/victim.bin" 10000
+ln -s "$OUTSIDE/linked-browser" "$SANDBOX/.config/chromium"
+blob "$OUTSIDE/linked-deno/deps/victim.bin" 10000
+ln -s "$OUTSIDE/linked-deno" "$SANDBOX/.cache/deno"
+blob "$OUTSIDE/ext-proj/package.json" 10
+blob "$OUTSIDE/ext-proj/node_modules/pkg.js" 10000
+find "$OUTSIDE/ext-proj" -exec touch -h -d '90 days ago' {} +
+ln -s "$OUTSIDE/ext-proj" "$SANDBOX/Work/linked-proj"
+blob "$OUTSIDE/linked-anc/sub/victim.bin" 10000
+ln -s "$OUTSIDE/linked-anc" "$SANDBOX/.cache/linked-anc"
+blob "$SANDBOX/.cache/thumbnails/realdir/keep/secret.png" 10000
+ln -s "$SANDBOX/.cache/thumbnails/realdir" "$SANDBOX/.cache/alias-link"
+printf '%s\n' '~/.cache/alias-link/keep' >>"$SANDBOX/.config/omasweep/whitelist"
+
+json_sym=$(OMS_PROJECT_DIRS="$SANDBOX/Work/linked-proj:$SANDBOX/Work" oms scan --json)
+check "intermediate symlinked browser config is not offered" jq -e '[.targets[] | select(.id == "chromium")] | length == 0' <<<"$json_sym"
+check "intermediate symlinked cache root is not offered" jq -e '[.targets[] | select(.id == "deno")] | length == 0' <<<"$json_sym"
+
+OMS_PROJECT_DIRS="$SANDBOX/Work/linked-proj:$SANDBOX/Work" oms clean --yes --all >/dev/null 2>&1
+check "intermediate symlink browser target survives sweep" test -f "$OUTSIDE/linked-browser/Default/GPUCache/victim.bin"
+check "intermediate symlink deno target survives sweep" test -f "$OUTSIDE/linked-deno/deps/victim.bin"
+check "intermediate symlink project target survives sweep" test -f "$OUTSIDE/ext-proj/node_modules/pkg.js"
+check "canonical whitelist alias protects real target" test -f "$SANDBOX/.cache/thumbnails/realdir/keep/secret.png"
+
+check "direct clear_contents refuses intermediate symlink" bash -c '
+  source "$1/lib/ui.sh"; source "$1/lib/core.sh"
+  export HOME=$2 XDG_STATE_HOME="$2/.local/state" OMS_NO_OPLOG=1
+  ! clear_contents "$2/.cache/linked-anc/sub"
+' _ "$ROOT" "$SANDBOX"
+check "direct remove_path refuses intermediate symlink" bash -c '
+  source "$1/lib/ui.sh"; source "$1/lib/core.sh"
+  export HOME=$2 XDG_STATE_HOME="$2/.local/state" OMS_NO_OPLOG=1
+  ! remove_path "$2/.cache/linked-anc/sub/victim.bin"
+' _ "$ROOT" "$SANDBOX"
+check "target behind direct intermediate symlink survives" test -f "$OUTSIDE/linked-anc/sub/victim.bin"
+
+check "_safe_delete_nofollow propagates non-zero exit code on unsafe path" bash -c '
+  source "$1/lib/ui.sh"; source "$1/lib/core.sh"
+  export HOME=$2 XDG_STATE_HOME="$2/.local/state" OMS_NO_OPLOG=1
+  ! _safe_delete_nofollow remove "$3/linked-anc/sub/victim.bin"
+' _ "$ROOT" "$SANDBOX" "$OUTSIDE"
+
+check "_safe_delete_nofollow skips nested mount with empty whitelist" bash -c '
+  mkdir -p "$2/.cache/mounttest/keep" "$2/.cache/nomount/gone"
+  touch "$2/.cache/mounttest/keep/data" "$2/.cache/nomount/gone/trash"
+  printf "1 1 0:1 / %s rw - ext4 /dev/sda1 rw\n" "$2/.cache/mounttest/keep" >"$3/empty_wl_mountinfo"
+  export HOME=$2 XDG_STATE_HOME="$2/.local/state" OMS_NO_OPLOG=1 OMS_TEST_MOUNTINFO="$3/empty_wl_mountinfo"
+  source "$1/lib/ui.sh"; source "$1/lib/core.sh"
+  WHITELIST=() WHITELIST_MATCHES=() WHITELIST_CANON=()
+  _safe_delete_nofollow clear "$2/.cache/mounttest"
+  _safe_delete_nofollow clear "$2/.cache/nomount"
+  test -f "$2/.cache/mounttest/keep/data" && test ! -e "$2/.cache/nomount/gone"
+' _ "$ROOT" "$SANDBOX" "$WORK"
 
 printf '\nUpdate floor\n'
 seed

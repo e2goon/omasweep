@@ -56,6 +56,7 @@ project_proc_snapshot() {
     pid=${pid_dir##*/}
     [[ $pid == "$$" ]] && continue
     for path in "$(readlink -- "$pid_dir/cwd" 2>/dev/null)" "$(readlink -- "$pid_dir/exe" 2>/dev/null)"; do
+      path=${path% (deleted)}
       [[ $path == /* && -z ${seen[$path]:-} ]] || continue
       seen[$path]=1
       PROJECT_PROC_PATHS+=("$path")
@@ -110,7 +111,7 @@ project_in_use() {
   for path in "${PROJECT_PROC_PATHS[@]}"; do
     [[ $path == "$project" || $path == "$project"/* ]] && return 0
     for d in "${workspaces[@]}"; do
-      [[ $path == "$d"/* ]] && return 0
+      [[ $path == "$d" || $path == "$d"/* ]] && return 0
     done
   done
   return 1
@@ -169,6 +170,10 @@ SKIP_REASON=""
 
 artifact_removable() {
   local dir=$1 root=$2
+  if ! path_confined "$dir" 0; then
+    SKIP_REASON="path contains a symlink"
+    return 1
+  fi
   if has_nested_mount "$dir"; then
     SKIP_REASON="contains a mount point"
     return 1
@@ -199,16 +204,17 @@ scan_project-artifacts() {
   project_proc_snapshot || return 1
   for root in "${roots[@]}"; do
     [[ -d $root && ! -L $root && $root != "$HOME" ]] || continue
+    path_confined "$root" 0 || continue
     is_cloud_sync_dir "$root" && continue
-    has_nested_mount "$root" && continue
     while IFS= read -r -d '' dir; do
       [[ ${dir%/*} == "$HOME" ]] && continue
+      path_confined "$dir" 0 || continue
       path_covered "$dir" && continue
       artifact_kind "$dir" || continue
       artifact_removable "$dir" "$root" || continue
       ARTIFACTS+=("$dir")
       ARTIFACT_ROOTS+=("$root")
-    done < <(find "$root" -maxdepth 6 -type d \( "${ARTIFACT_MATCH[@]}" \) -prune -print0 2>/dev/null)
+    done < <(find "$root" -xdev -maxdepth 6 -type d \( "${ARTIFACT_MATCH[@]}" \) -prune -print0 2>/dev/null)
   done
   ((${#ARTIFACTS[@]})) || return 1
   SCAN_BYTES=$(size_of "${ARTIFACTS[@]}")

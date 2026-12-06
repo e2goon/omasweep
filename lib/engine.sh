@@ -252,7 +252,7 @@ resolve_paths() {
     fi
     for match in "${matches[@]}"; do
       [[ -e $match && ! -L $match ]] || continue
-      path_safe "$match" || continue
+      path_confined "$match" 0 || continue
       path_covered "$match" && continue
       has_nested_mount "$match" && continue
       if [[ -n $busy ]] && busy_spec "$busy"; then

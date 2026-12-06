@@ -15,6 +15,7 @@ DRY_RUN=${OMS_DRY_RUN:-0}
 DEBUG=${OMS_DEBUG:-0}
 WHITELIST=()
 WHITELIST_MATCHES=()
+WHITELIST_CANON=()
 DRY_ACTIONS=()
 TEMP_FILES=()
 OPLOG_STATE=new
@@ -31,8 +32,11 @@ debug() {
 load_whitelist() {
   WHITELIST=()
   WHITELIST_MATCHES=()
+  WHITELIST_CANON=()
   [[ -f $OMS_WHITELIST ]] || return 0
-  local line
+  local line match canon
+  local -a candidates=()
+  local -A seen_canon=()
   while IFS= read -r line || [[ -n $line ]]; do
     line=${line#"${line%%[![:space:]]*}"}
     [[ -n $line && $line != \#* ]] || continue
@@ -40,7 +44,23 @@ load_whitelist() {
     line=${line%"${line##*[![:space:]]}"}
     line=${line/#\~/$HOME}
     WHITELIST+=("$line")
-    [[ $line == /* ]] && mapfile -t -O "${#WHITELIST_MATCHES[@]}" WHITELIST_MATCHES < <(compgen -G "$line")
+    if [[ $line == /* ]]; then
+      candidates=()
+      while IFS= read -r match; do
+        [[ -n $match ]] || continue
+        WHITELIST_MATCHES+=("$match")
+        candidates+=("$match")
+      done < <(compgen -G "$line")
+      [[ $line != *[*?[]* ]] && candidates+=("$line")
+      for match in "${candidates[@]}"; do
+        canon=$(readlink -f -- "$match" 2>/dev/null || readlink -m -- "$match" 2>/dev/null || printf '%s' "$match")
+        canon=${canon%/}
+        if [[ -n $canon && -z ${seen_canon[$canon]:-} ]]; then
+          seen_canon[$canon]=1
+          WHITELIST_CANON+=("$canon")
+        fi
+      done
+    fi
   done <"$OMS_WHITELIST"
   return 0
 }
@@ -53,8 +73,18 @@ target_whitelisted() {
   return 1
 }
 
+canon_for_match() {
+  local path=${1%/} parent_real
+  if [[ -L $path ]]; then
+    parent_real=$(readlink -f -- "${path%/*}" 2>/dev/null || readlink -m -- "${path%/*}" 2>/dev/null) || return 1
+    printf '%s/%s' "${parent_real%/}" "${path##*/}"
+    return 0
+  fi
+  readlink -f -- "$path" 2>/dev/null || readlink -m -- "$path" 2>/dev/null
+}
+
 path_covered() {
-  local path=${1%/} entry
+  local path=${1%/} entry real
   for entry in "${WHITELIST[@]}"; do
     [[ $entry == /* ]] || continue
     entry=${entry%/}
@@ -62,6 +92,15 @@ path_covered() {
       return 0
     fi
   done
+  if ((${#WHITELIST_CANON[@]})); then
+    real=$(canon_for_match "$path") || return 1
+    real=${real%/}
+    for entry in "${WHITELIST_CANON[@]}"; do
+      if [[ $real == "$entry" || $real == "$entry"/* ]]; then
+        return 0
+      fi
+    done
+  fi
   return 1
 }
 
@@ -72,7 +111,7 @@ path_protected() {
 path_safe() {
   local path=$1 norm
   [[ $path == /* ]] || return 1
-  [[ ! $path =~ [[:cntrl:]] ]] || return 1
+  [[ ! ${path//$'\t'/} =~ [[:cntrl:]] ]] || return 1
   case "$path/" in
     */./* | */../* | *//*) return 1 ;;
   esac
@@ -90,11 +129,67 @@ path_safe() {
   esac
   case $norm in
     "$DATA/omarchy/agent-local/"* | "$STATE/omarchy/agent-local/"* | \
-    "$DATA/hex/"* | "$HOME/.ssh/"* | "$HOME/.gnupg/"* | "$HOME/.aws/"*)
+    "$DATA/hex/"* | "$DATA/herdr-app/"* | "$HOME/.ssh/"* | "$HOME/.gnupg/"* | "$HOME/.aws/"*)
       return 1
       ;;
   esac
   [[ $path == "$HOME"/* ]]
+}
+
+home_real() {
+  local h
+  h=$(readlink -f -- "$HOME" 2>/dev/null) || return 1
+  printf '%s' "${h%/}"
+}
+
+no_ancestor_symlinks() {
+  local path=${1%/} allow_final=${2:-0}
+  local home_norm=${HOME%/} rel cur part
+  local -a parts=()
+  [[ $path == "$home_norm"/* ]] || return 1
+  rel=${path#"$home_norm"/}
+  IFS=/ read -r -a parts <<<"$rel"
+  ((${#parts[@]})) || return 1
+  cur=$home_norm
+  local last=$((${#parts[@]} - 1)) i
+  for i in "${!parts[@]}"; do
+    part=${parts[$i]}
+    [[ -n $part && $part != . && $part != .. ]] || return 1
+    cur="$cur/$part"
+    if ((i < last || allow_final == 0)); then
+      [[ ! -L $cur ]] || return 1
+    fi
+  done
+  return 0
+}
+
+canonical_inside_home() {
+  local path=${1%/} allow_final=${2:-0}
+  local home_norm=${HOME%/} hreal check_path real
+  hreal=$(home_real) || return 1
+  [[ -n $hreal ]] || return 1
+  if ((allow_final)) && [[ -L $path ]]; then
+    check_path=${path%/*}
+    [[ $check_path == "$home_norm" || $check_path == "$home_norm"/* ]] || return 1
+  else
+    check_path=$path
+  fi
+  real=$(readlink -f -- "$check_path" 2>/dev/null) || return 1
+  real=${real%/}
+  if [[ $check_path == "$home_norm" ]]; then
+    [[ $real == "$hreal" ]] || return 1
+    return 0
+  fi
+  [[ $real == "$hreal"/* ]] || return 1
+  [[ $real == "${hreal}${check_path#"$home_norm"}" ]] || return 1
+  path_safe "$home_norm${real#"$hreal"}"
+}
+
+path_confined() {
+  local path=$1 allow_final=${2:-0}
+  path_safe "$path" || return 1
+  no_ancestor_symlinks "$path" "$allow_final" || return 1
+  canonical_inside_home "$path" "$allow_final" || return 1
 }
 
 valid_tool_home() {
@@ -105,7 +200,7 @@ valid_tool_home() {
     return 0
   }
   env_val=${env_val%/}
-  if path_safe "$env_val" && [[ -d $env_val && ! -L $env_val ]]; then
+  if path_confined "$env_val" 0 && [[ -d $env_val ]]; then
     if (($# == 0)); then
       ok=1
     else
@@ -133,10 +228,9 @@ load_mounts() {
   MOUNT_POINTS=()
   local mountinfo=${OMS_TEST_MOUNTINFO:-/proc/self/mountinfo}
   [[ -r $mountinfo ]] || return 0
-  local line mp
-  while IFS= read -r line; do
+  local _a _b _c _d mp _rest
+  while read -r _a _b _c _d mp _rest; do
     # Column 5 of mountinfo is the mount point (octal-escaped spaces/tabs/newlines/backslashes).
-    mp=$(awk '{ print $5 }' <<<"$line")
     [[ -n $mp ]] || continue
     mp=${mp//\\040/ }
     mp=${mp//\\011/$'\t'}
@@ -207,10 +301,17 @@ file_bytes() {
 }
 
 protected_inside() {
-  local dir=${1%/} match
+  local dir=${1%/} match dir_real
   for match in "${WHITELIST_MATCHES[@]}"; do
     [[ $match == "$dir"/* ]] && return 0
   done
+  if ((${#WHITELIST_CANON[@]})); then
+    dir_real=$(readlink -f -- "$dir" 2>/dev/null || readlink -m -- "$dir" 2>/dev/null || printf '%s' "$dir")
+    dir_real=${dir_real%/}
+    for match in "${WHITELIST_CANON[@]}"; do
+      [[ $match == "$dir_real"/* ]] && return 0
+    done
+  fi
   return 1
 }
 
@@ -279,10 +380,280 @@ run() {
   return "$status"
 }
 
+_safe_delete_nofollow() {
+  local mode=$1 target=${2%/} hreal item
+  hreal=$(home_real) || return 1
+  load_mounts
+  local -a prot_args=()
+  for item in "${WHITELIST_MATCHES[@]}" "${WHITELIST_CANON[@]}"; do
+    [[ -n $item ]] && prot_args+=("${item%/}")
+  done
+  for item in "${WHITELIST[@]}"; do
+    [[ $item == /* && $item != *[*?[]* ]] && prot_args+=("${item%/}")
+  done
+
+  local line rc=0 pyfd pid
+  exec {pyfd}< <(
+    {
+      for item in "${prot_args[@]}"; do
+        printf 'P%s\0' "$item"
+      done
+      for item in "${MOUNT_POINTS[@]}"; do
+        [[ -n $item && $item != / ]] && printf 'M%s\0' "${item%/}"
+      done
+    } | python3 -c '
+import os, stat, sys
+
+mode, home, hreal, target = sys.argv[1:5]
+home = home.rstrip("/") or "/"
+hreal = hreal.rstrip("/") or "/"
+target = target.rstrip("/") or "/"
+
+prot = set()
+mounts = set()
+for b in sys.stdin.buffer.read().split(b"\0"):
+    if len(b) > 1:
+        tag = b[:1]
+        val = b[1:].decode("utf-8", "surrogateescape")
+        if tag == b"P":
+            prot.add(val)
+        elif tag == b"M":
+            mounts.add(val)
+
+def is_protected(p):
+    candidates = [p]
+    if home != hreal and p.startswith(hreal + "/"):
+        candidates.append(home + p[len(hreal):])
+    for c in candidates:
+        if c in prot:
+            return True
+        for entry in prot:
+            if c.startswith(entry + "/"):
+                return True
+    return False
+
+def has_mount(p):
+    if p in mounts:
+        return True
+    for m in mounts:
+        if m == p or m.startswith(p + "/"):
+            return True
+    return False
+
+if not target.startswith(home + "/"):
+    print(f"SKIPPED unsafe path {target}")
+    sys.exit(1)
+
+rel = target[len(home) + 1:]
+parts = [p for p in rel.split("/") if p]
+if not parts or any(p in (".", "..") for p in parts):
+    print(f"SKIPPED unsafe path {target}")
+    sys.exit(1)
+
+DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+PATH_FLAGS = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW
+
+def make_writable_fd(fd):
+    st_self = os.fstat(fd)
+    os.fchmod(fd, (st_self.st_mode & 0o7777) | 0o700)
+
+def retry_writable(parent_fd, /, fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except PermissionError:
+        make_writable_fd(parent_fd)
+        return fn(*args, **kwargs)
+
+def open_dir_nofollow(parent_fd, name):
+    try:
+        return os.open(name, DIR_FLAGS, dir_fd=parent_fd)
+    except PermissionError:
+        pfd = os.open(name, PATH_FLAGS, dir_fd=parent_fd)
+        try:
+            st = os.fstat(pfd)
+            os.chmod(f"/proc/self/fd/{pfd}", (st.st_mode & 0o7777) | 0o700)
+        finally:
+            os.close(pfd)
+        fd = os.open(name, DIR_FLAGS, dir_fd=parent_fd)
+        fst = os.fstat(fd)
+        if fst.st_ino != st.st_ino or fst.st_dev != st.st_dev:
+            os.close(fd)
+            raise OSError("directory changed during open")
+        return fd
+
+def fd_real(fd):
+    return os.readlink(f"/proc/self/fd/{fd}")
+
+def rmtree_fd(dir_fd, cur_real, root_dev, top_level=False):
+    kept = False
+    failed = False
+    names = retry_writable(dir_fd, os.listdir, dir_fd)
+
+    for name in names:
+        child_real = f"{cur_real}/{name}"
+        if is_protected(child_real):
+            print(f"SKIPPED protected {child_real}")
+            kept = True
+            continue
+        if child_real in mounts:
+            print(f"SKIPPED mount point {child_real}")
+            kept = True
+            continue
+        try:
+            st = os.lstat(name, dir_fd=dir_fd)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            if top_level:
+                print(f"FAILED {child_real}")
+            failed = True
+            continue
+
+        if not stat.S_ISDIR(st.st_mode):
+            try:
+                retry_writable(dir_fd, os.unlink, name, dir_fd=dir_fd)
+            except OSError:
+                if top_level:
+                    print(f"FAILED {child_real}")
+                failed = True
+                continue
+            if top_level:
+                print(f"REMOVED {child_real}")
+            continue
+
+        if st.st_dev != root_dev or has_mount(child_real):
+            print(f"SKIPPED mount point {child_real}")
+            kept = True
+            continue
+
+        try:
+            cfd = open_dir_nofollow(dir_fd, name)
+        except OSError:
+            if top_level:
+                print(f"FAILED {child_real}")
+            failed = True
+            continue
+
+        try:
+            fst = os.fstat(cfd)
+            if fst.st_dev != root_dev or fd_real(cfd) != child_real:
+                print(f"SKIPPED unsafe path {child_real}")
+                kept = True
+                continue
+            c_kept, c_failed = rmtree_fd(cfd, child_real, root_dev, False)
+        finally:
+            os.close(cfd)
+
+        if c_failed:
+            failed = True
+        if c_kept or c_failed:
+            kept = True
+            continue
+
+        try:
+            retry_writable(dir_fd, os.rmdir, name, dir_fd=dir_fd)
+        except OSError:
+            if top_level:
+                print(f"FAILED {child_real}")
+            failed = True
+            continue
+        if top_level:
+            print(f"REMOVED {child_real}")
+
+    return kept, failed
+
+fd = os.open(home, os.O_RDONLY | os.O_DIRECTORY)
+cur_real = hreal
+try:
+    if fd_real(fd) != cur_real:
+        print(f"SKIPPED unsafe path {target}")
+        sys.exit(1)
+    walk_parts = parts if mode == "clear" else parts[:-1]
+    for part in walk_parts:
+        nfd = open_dir_nofollow(fd, part)
+        os.close(fd)
+        fd = nfd
+        cur_real = f"{cur_real}/{part}"
+        if fd_real(fd) != cur_real:
+            print(f"SKIPPED unsafe path {target}")
+            sys.exit(1)
+
+    root_dev = os.fstat(fd).st_dev
+    if mode == "clear":
+        if has_mount(cur_real):
+            print(f"SKIPPED mount point {target}")
+            sys.exit(0)
+        try:
+            _, failed = rmtree_fd(fd, cur_real, root_dev, True)
+        except OSError:
+            print(f"FAILED {target}")
+            sys.exit(1)
+        sys.exit(1 if failed else 0)
+
+    leaf = parts[-1]
+    leaf_real = f"{cur_real}/{leaf}"
+    if is_protected(leaf_real):
+        print(f"SKIPPED protected {target}")
+        sys.exit(0)
+    try:
+        st = os.lstat(leaf, dir_fd=fd)
+    except FileNotFoundError:
+        sys.exit(0)
+
+    if not stat.S_ISDIR(st.st_mode):
+        try:
+            retry_writable(fd, os.unlink, leaf, dir_fd=fd)
+        except OSError:
+            print(f"FAILED {target}")
+            sys.exit(1)
+        print(f"REMOVED {target}")
+        sys.exit(0)
+
+    if st.st_dev != root_dev or has_mount(leaf_real):
+        print(f"SKIPPED mount point {target}")
+        sys.exit(0)
+
+    lfd = open_dir_nofollow(fd, leaf)
+    try:
+        fst = os.fstat(lfd)
+        if fst.st_dev != root_dev or fd_real(lfd) != leaf_real:
+            print(f"SKIPPED unsafe path {target}")
+            sys.exit(1)
+        kept, failed = rmtree_fd(lfd, leaf_real, root_dev, False)
+    finally:
+        os.close(lfd)
+
+    if failed:
+        print(f"FAILED {target}")
+        sys.exit(1)
+    if kept:
+        sys.exit(0)
+    try:
+        retry_writable(fd, os.rmdir, leaf, dir_fd=fd)
+    except OSError:
+        print(f"FAILED {target}")
+        sys.exit(1)
+    print(f"REMOVED {target}")
+except OSError:
+    print(f"SKIPPED unsafe path {target}")
+    sys.exit(1)
+finally:
+    os.close(fd)
+' "$mode" "$HOME" "$hreal" "$target"
+  )
+  pid=$!
+  while IFS= read -r -u "$pyfd" line; do
+    [[ -n $line ]] && oplog "$line"
+  done
+  exec {pyfd}<&-
+  wait "$pid" || rc=$?
+  return "$rc"
+}
+
 clear_contents() {
-  local dir=$1 child failed=0
+  local dir=${1%/} child failed=0
   [[ -d $dir && ! -L $dir ]] || return 0
-  path_safe "$dir" || {
+  path_confined "$dir" 0 || {
     oplog "SKIPPED unsafe path $dir"
     return 1
   }
@@ -298,6 +669,10 @@ clear_contents() {
     DRY_ACTIONS+=("empty ${dir/#$HOME/\~}")
     return 0
   fi
+  if have python3; then
+    _safe_delete_nofollow clear "$dir"
+    return $?
+  fi
   shopt -s nullglob dotglob
   for child in "$dir"/*; do
     if path_protected "$child"; then
@@ -311,9 +686,9 @@ clear_contents() {
 }
 
 remove_path() {
-  local path=$1
+  local path=${1%/}
   [[ -e $path || -L $path ]] || return 0
-  path_safe "$path" || {
+  path_confined "$path" 1 || {
     oplog "SKIPPED unsafe path $path"
     return 1
   }
@@ -330,6 +705,14 @@ remove_path() {
     DRY_ACTIONS+=("rm -rf ${path/#$HOME/\~}")
     return 0
   fi
+  if have python3; then
+    _safe_delete_nofollow remove "$path"
+    return $?
+  fi
+  path_confined "$path" 1 && ! has_nested_mount "$path" || {
+    oplog "SKIPPED unsafe path $path"
+    return 1
+  }
   if rm -rf -- "$path" 2>/dev/null; then
     oplog "REMOVED $path"
   else
