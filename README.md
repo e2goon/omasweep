@@ -10,7 +10,7 @@ caches, and build output in projects you stopped touching. More than 60 targets,
 present on your machine show up.
 
 <p align="center">
-  <img src="docs/images/scan.png" alt="oms scan in Ghostty, listing safe items, review items, and caches skipped while their app is open" width="720">
+  <img src="preview.png" alt="oms scan in Omarchy terminal, listing safe items, review items, and caches skipped while their app is open" width="720">
 </p>
 
 ## Highlights
@@ -82,11 +82,13 @@ To also drop your whitelist and the operation log, run
 ```bash
 oms                         # scan, pick, confirm, sweep
 oms scan                    # show what can be reclaimed, change nothing
+oms scan --ids              # list target IDs, sizes, tiers, and status
 oms clean --dry-run         # walk through a sweep without deleting anything
 oms clean --yes             # sweep every safe item without prompts
 oms clean --only mise,docker-build
 oms clean --all --skip trash
 oms whitelist               # protect paths or whole targets
+oms hook install            # install the post-update reminder hook
 oms log                     # what was removed, skipped, or failed
 ```
 
@@ -120,12 +122,14 @@ Only targets that exist on your machine show up. Run `oms scan` to see them with
   repository (it can hold artifacts you built locally), NuGet packages, and Ollama models
   (use `ollama rm`).
 - Also never touched on Omarchy: browser Service Worker storage (Omarchy web apps share the
-  Chromium profile), AI agent sessions and worktrees (`~/.claude`, `~/.codex`, opencode data; the
-  `omarchy.agents` widget reads them), Superwhisper recordings and models, cloud CLI credentials
-  (`~/.aws`), `~/Work/tries` experiments as a whole, AppImages, Omarchy's own state, and
-  snapshots.
-- Orphaned packages are left to `omarchy update`, which removes them on every update. The old
-  `orphans` ID is still accepted by `--only` and `--skip` and is ignored with a note.
+  Chromium profile), AI agent sessions and worktrees (`~/.claude`, `~/.codex`, `~/.gemini`, `~/.pi`,
+  `~/.openclaw`, opencode data), `omarchy-local-ai` Podman images and model blobs
+  (`~/.local/share/omarchy/agent-local`), Hex dictation models (`~/.local/share/hex`), Herdr app
+  state (`~/.local/share/herdr-app`), Superwhisper recordings and models, cloud CLI credentials
+  (`~/.aws`, `kubectl` credential caches), `~/Work/tries` experiments as a whole, AppImages,
+  Omarchy's own state, bind mounts, cloud sync folders, and snapshots.
+- Orphaned packages are left to `omarchy update`, which removes them on every update. Retired IDs
+  (`orphans`, `jvm-tools`) are still accepted by `--only` and `--skip` and ignored with a note.
 - When a tool has its own cleanup command, omasweep calls it instead of deleting the tool's data.
 - Caches of running apps are skipped. Chromium-based browsers and Electron apps are detected by
   the `SingletonLock` in their profile, Firefox-based browsers by the profile `lock`, Flatpak apps
@@ -154,7 +158,7 @@ Only targets that exist on your machine show up. Run `oms scan` to see them with
 | --- | --- | --- | --- |
 | `docker-build` | Docker build cache | safe | `docker builder prune -af` |
 | `docker-images` | Every image no container uses, including ones you pulled on purpose | review | `docker image prune -af` |
-| `podman-images` | The same for Podman | review | `podman image prune -af` |
+| `podman-images` | Unused Podman images, keeping Omarchy local AI runtimes | review | `podman rmi` on non-AI images |
 
 Omarchy 4.5 keeps your user out of the `docker` group, so Docker runs through `sudo`. When sudo
 needs no password at that moment, omasweep measures and prunes through `sudo -n docker`.
@@ -175,33 +179,36 @@ opt-in. A Docker that never ran is not listed, even though Omarchy enables its s
 | `go-build` | Go build cache | safe | `go clean -cache` |
 | `cargo`, `rustup` | Crate archives and rustup downloads (sources and toolchains stay) | safe | empty the folders |
 | `gradle` | Gradle build cache and daemon logs (downloaded dependencies stay) | safe | empty the folders |
-| `composer`, `ruby`, `dotnet`, `beam`, `jvm-tools`, `zig`, `ccache`, `opam`, `android` | Composer, RubyGems and Bundler, NuGet HTTP, Hex and rebar3, Coursier, Zig, ccache, opam, and Android build caches | safe | empty the cache folders |
-| `tool-caches` | node-gyp, Electron, TypeScript, Vite, webpack, ESLint, Prettier, Ruff, mypy, pre-commit, Prisma, pyenv downloads | safe | empty the cache folders |
+| `composer`, `ruby`, `dotnet`, `beam`, `zig`, `ccache`, `opam`, `android` | Composer, RubyGems and Bundler, NuGet HTTP, Hex and rebar3, Zig, ccache, opam, and Android build caches | safe | empty the cache folders |
+| `tool-caches` | node-gyp, Electron, TypeScript, Vite, webpack, ESLint, Prettier, Turbo, Parcel, Expo, Ruff, mypy, pre-commit, Prisma, pyenv, rbenv, sccache, Terraform, micromamba, Dart, Docker Buildx, Bazel, Playwright MCP, app updaters | safe | empty the cache folders |
 | `gh` | GitHub CLI API cache | safe | `gh config clear-cache` |
-| `cloud-cli` | kubectl discovery cache, gcloud and Azure CLI logs (credentials and configs stay) | safe | empty the folders |
+| `cloud-cli` | kubectl discovery/http cache, gcloud and Azure CLI logs (credentials and auth caches stay) | safe | empty the folders |
+| `jetbrains` | JetBrains IDE and Android Studio logs (Local History and indexes stay) | safe | empty `log/` folders |
+| `editor-extensions` | VS Code, VSCodium, and Cursor `.obsolete` extensions | safe | remove marked folders |
+| `oh-my-zsh` | Oh My Zsh cache (keeps `completions/`) | safe | empty other cache entries |
 | `go-mod` | Go module cache | review | `go clean -modcache` |
 | `test-browsers` | Playwright, Puppeteer, and Cypress browsers | review | empty the cache folders |
-| `jetbrains` | JetBrains IDE caches and indexes | review | empty `~/.cache/JetBrains` |
 
 ### Browsers
 
 | ID | What | Tier | How |
 | --- | --- | --- | --- |
-| `chromium`, `chrome`, `edge`, `brave`, `vivaldi`, `opera` | `~/.cache/<browser>` plus code, GPU, and shader caches inside the profile | safe | empty the cache folders |
-| `firefox`, `zen`, `librewolf` | `~/.cache/<browser>` | safe | empty the cache folder |
-| `browser-ai-models` | On-device AI models in Chrome, Edge, Chromium, and Brave profiles (`OptGuideOnDeviceModel`), often several GB | review | empty the model folders |
+| `chromium`, `chrome`, `edge`, `brave`, `brave-origin`, `vivaldi`, `opera` | `~/.cache/<browser>` plus code, GPU, and shader caches inside the profile (pauses `omarchy-browser-prewarm` when no windows are open) | safe | empty the cache folders |
+| `firefox`, `zen`, `librewolf`, `ladybird` | `~/.cache/<browser>` | safe | empty the cache folder |
+| `browser-ai-models` | On-device AI models in Chromium-family profiles, often several GB | review | empty the model folders |
 
 ### Apps
 
 | ID | What | Tier | How |
 | --- | --- | --- | --- |
 | `app-caches` | Cache folders of every Electron or Chromium-based app found in `~/.config` (VS Code, Obsidian, Discord, Slack, Signal, ...) | safe | empty `Cache`, `Code Cache`, `GPUCache`, `Dawn*Cache`, `CachedData`, `Crashpad` |
-| `flatpak-caches` | `~/.var/app/*/cache` | safe | empty the cache folders |
+| `flatpak-caches` | `~/.var/app/*/cache` (keeps Playwright/Puppeteer, GPU shaders, AI models, JetBrains LocalHistory) | safe | empty safe cache entries |
+| `webkitgtk`, `telegram`, `thunderbird` | WebKitGTK HTTP/media cache, Telegram media cache, Thunderbird `cache2` | safe | empty the cache folders |
 | `spotify` | Spotify cache, including songs saved for offline listening | review | empty `~/.cache/spotify` |
 | `kdenlive` | Kdenlive proxy clips and previews | review | empty `~/.cache/kdenlive` |
-| `qt-caches` | Compiled QML and shader caches of Qt Quick apps, including Omarchy's omawrite, omacalc, hype, monologue, and omacut | safe | empty `qmlcache`, `qtshadercache-*`, `qtpipelinecache-*` |
+| `qt-caches` | Compiled QML and shader caches of Qt Quick apps (Omarchy's folio, omaview, plain, fantasi, flowtunes, signed, omawrite, omacalc, hype, monologue, omacut) | safe | empty `qmlcache`, `qtshadercache-*`, `qtpipelinecache-*` |
 | `zed` | Zed temp files, logs, and its npm cache (extensions, languages, and settings stay) | safe | empty the folders |
-| `gpu-shaders` | Mesa, RADV, and NVIDIA shader caches | review | empty the cache folders |
+| `gpu-shaders` | Mesa, RADV, NVIDIA, and Lutris shader caches (up to 4 GiB each on Omarchy 4.6) | review | empty the cache folders |
 
 ### Games
 
@@ -209,7 +216,7 @@ opt-in. A Docker that never ran is not listed, even though Omarchy enables its s
 | --- | --- | --- | --- |
 | `steam-cache` | Steam store page cache and logs | safe | empty the folders |
 | `steam-shaders` | Steam shader cache | review | empty `steamapps/shadercache` |
-| `wine-caches` | winetricks downloads, Lutris and Heroic caches | review | empty the cache folders |
+| `wine-caches` | winetricks downloads, Wine `.msi` installers, Lutris installers (tokens stay), Heroic cache | review | empty safe cache entries |
 
 ### AI
 
@@ -224,7 +231,7 @@ opt-in. A Docker that never ran is not listed, even though Omarchy enables its s
 
 | ID | What | Tier | How |
 | --- | --- | --- | --- |
-| `project-artifacts` | `node_modules`, `.next`, `.nuxt`, `.output`, `.svelte-kit`, `.astro`, `.expo`, `.turbo`, `.parcel-cache`, `.angular`, `coverage`, Rust and Maven `target`, Python `.venv`/`venv`, `.tox`, `.nox`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `.gradle`, `.cxx`, `.dart_tool`, Zig `.zig-cache`/`zig-out`, and Composer `vendor` in projects untouched for 30 days | review | remove the folders |
+| `project-artifacts` | `node_modules`, `.next`, `.nuxt`, `.output`, `.svelte-kit`, `.astro`, `.expo`, `.turbo`, `.parcel-cache`, `.angular`, `coverage`, Rust and Maven `target`, Python `.venv`/`venv`, `.tox`, `.nox`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `.gradle`, `.cxx`, `.dart_tool`, Zig `.zig-cache`/`zig-out`, Composer `vendor`, Elixir/OCaml `_build`, Haskell `.stack-work`, Terragrunt `.terragrunt-cache`, Swift `.build` in projects untouched for 30 days | review | remove the folders |
 
 A folder only counts when its project marker sits next to it (`package.json`, `Cargo.toml`,
 `pyvenv.cfg`, `composer.json`, ...). Only the outermost match is taken, folders directly in
@@ -247,11 +254,10 @@ in the background after each update and sends a notification with a **Sweep** bu
 than `OMS_NOTIFY_GB` (default 5) can be swept safely. It never deletes anything itself:
 
 ```bash
-install -Dm644 ~/.config/omarchy/plugins/io.github.e2goon.omasweep/hooks/post-update \
-  ~/.config/omarchy/hooks/post-update.d/omasweep
+oms hook install
 ```
 
-Remove that file to turn it off.
+Remove it with `oms hook remove` (or check with `oms hook status`).
 
 ## Whitelist
 

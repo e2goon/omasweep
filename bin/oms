@@ -2,7 +2,7 @@
 
 set -uo pipefail
 
-OMS_VERSION=0.2.0
+OMS_VERSION=0.3.0
 OMS_ROOT=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
 
 source "$OMS_ROOT/lib/ui.sh"
@@ -19,8 +19,9 @@ ${C_BOLD}omasweep${C_RESET} ${OMS_VERSION} · reclaim disk space on Omarchy
 
 ${C_BOLD}Usage${C_RESET}
   oms [clean] [options]   Scan, pick, and sweep
-  oms scan [--json]       Show what can be reclaimed without touching anything
+  oms scan [--json|--ids] Show what can be reclaimed without touching anything
   oms whitelist           Protect paths or whole targets from sweeping
+  oms hook [install|remove|status]  Manage the omarchy update reminder hook
   oms log [-f]            Show the operation log
   oms link                Put oms on your PATH (~/.local/bin/oms)
   oms help | version
@@ -66,6 +67,7 @@ on_interrupt() {
 # Targets that existed once. Scripts naming them keep working.
 declare -A RETIRED_IDS=(
   [orphans]="omarchy update removes orphaned packages on every update"
+  [jvm-tools]="Coursier keeps JDKs and sbt dependency stores"
 )
 
 target_list() {
@@ -132,10 +134,16 @@ scan_all() {
 row() {
   local index=$1 id=$2 mark=$3 label size plain admin="     " detail room
   label=$(pad_right "${T_LABEL[$id]}" 26)
-  size=$(color_size "${R_BYTES[$id]}")
-  plain=$(size_label "$id")
+  if [[ ${R_STATUS[$id]} == busy && ${R_BYTES[$id]} == 0 ]]; then
+    plain="-"
+    size="${C_DIM}-${C_RESET}"
+  else
+    size=$(color_size "${R_BYTES[$id]}")
+    plain=$(size_label "$id")
+  fi
   [[ ${R_SUDO[$id]} == 1 ]] && admin=" ${C_YELLOW}sudo${C_RESET}"
   detail=${R_NOTE[$id]:-${T_SECTION[$id]}}
+  ((TERM_COLS >= 110)) && detail="[$id] $detail"
   room=$((TERM_COLS - 51))
   if ((room < 12)); then
     detail=""
@@ -236,9 +244,12 @@ pick_interactive() {
   done
 
   if has_gum; then
+    local max_h=$((TERM_ROWS - 8)) height=$((${#options[@]} + 2))
+    ((max_h < 6)) && max_h=6
+    ((height > max_h)) && height=$max_h
     printf '\n'
-    choice=$(gum choose --no-limit --ordered --height=$((${#options[@]} + 2)) \
-      --header="Pick what to sweep" \
+    choice=$(gum choose --no-limit --ordered --height="$height" \
+      --header="Pick what to sweep (space: toggle, enter: confirm)" \
       --label-delimiter="|" --selected="$(join_by , "${preselect[@]}")" "${options[@]}") || return 1
     mapfile -t SELECTED <<<"$choice"
     [[ -n ${SELECTED[0]:-} ]] || SELECTED=()
@@ -525,10 +536,11 @@ json_scan() {
 }
 
 cmd_scan() {
-  local json=0
+  local json=0 ids=0
   while (($#)); do
     case $1 in
       --json) json=1 ;;
+      --ids) ids=1 ;;
       --debug) DEBUG=1 ;;
       -h | --help)
         usage
@@ -543,6 +555,18 @@ cmd_scan() {
     UI_TTY=0
     scan_all
     json_scan
+    return
+  fi
+  if [[ $ids == 1 ]]; then
+    UI_TTY=0
+    scan_all
+    local id size_text
+    while IFS= read -r id; do
+      size_text=$(size_label "$id")
+      [[ ${R_STATUS[$id]} == busy && ${R_BYTES[$id]} == 0 ]] && size_text="-"
+      printf '%-20s\t%9s\t%-6s\t%-5s\t%s\n' \
+        "$id" "$size_text" "${R_TIER[$id]}" "${R_STATUS[$id]}" "${T_LABEL[$id]}"
+    done < <(ranked_targets)
     return
   fi
   banner "Sweep your Omarchy · v${OMS_VERSION}"
@@ -604,10 +628,41 @@ cmd_link() {
   [[ :$PATH: == *":$bin:"* ]] || warn "$bin is not on your PATH"
 }
 
+cmd_hook() {
+  local sub=${1:-status}
+  local dst="$CONFIG/omarchy/hooks/post-update.d/omasweep"
+  case $sub in
+    install)
+      install -Dm644 "$OMS_ROOT/hooks/post-update" "$dst" || die "Could not install hook to $dst"
+      printf '  %s\n' "${C_GREEN}${GLYPH_OK}${C_RESET} Installed post-update hook -> ${dst/#$HOME/\~}"
+      ;;
+    remove)
+      if [[ -e $dst || -L $dst ]]; then
+        rm -f -- "$dst"
+        printf '  %s\n' "${C_GREEN}${GLYPH_OK}${C_RESET} Removed post-update hook (${dst/#$HOME/\~})"
+      else
+        note "Post-update hook is not installed (${dst/#$HOME/\~})"
+      fi
+      ;;
+    status)
+      if [[ -f $dst ]]; then
+        printf '  %s\n' "${C_GREEN}${GLYPH_OK}${C_RESET} Installed: ${dst/#$HOME/\~}"
+      else
+        note "Not installed (${dst/#$HOME/\~})"
+        note "Run oms hook install to enable it"
+      fi
+      ;;
+    -h | --help) usage ;;
+    *) die "Unknown hook action: $sub (use install, remove, or status)" ;;
+  esac
+}
+
 main() {
   ui_init
   TERM_COLS=$(tput cols 2>/dev/null || printf '100')
   ((TERM_COLS > 0)) || TERM_COLS=100
+  TERM_ROWS=$(tput lines 2>/dev/null || printf '30')
+  ((TERM_ROWS > 0)) || TERM_ROWS=30
   [[ $EUID == 0 ]] && die "Run omasweep as your user. It asks for sudo when a target needs it."
   trap on_exit EXIT
   trap on_interrupt INT TERM
@@ -625,6 +680,7 @@ main() {
     clean) cmd_clean "$@" ;;
     scan) cmd_scan "$@" ;;
     whitelist) cmd_whitelist ;;
+    hook) cmd_hook "$@" ;;
     log) cmd_log "$@" ;;
     link) cmd_link ;;
     version | --version | -v) printf 'omasweep %s\n' "$OMS_VERSION" ;;

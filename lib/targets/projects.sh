@@ -17,6 +17,10 @@ declare -A ARTIFACT_MARKERS=(
   [.zig-cache]=build.zig [zig-out]=build.zig
   [.dart_tool]=pubspec.yaml
   [vendor]=composer.json
+  [_build]="mix.exs dune-project rebar.config"
+  [.stack-work]=stack.yaml
+  [.terragrunt-cache]=terragrunt.hcl
+  [.build]=Package.swift
   [.venv]="" [venv]=""
 )
 unset JS_MARKER PY_MARKERS
@@ -28,6 +32,89 @@ done
 unset name
 
 ARTIFACTS=()
+ARTIFACT_ROOTS=()
+PROJECT_PROC_PATHS=()
+PROJECT_PROC_OK=0
+
+project_proc_snapshot() {
+  PROJECT_PROC_PATHS=()
+  PROJECT_PROC_OK=0
+  if [[ ${OMS_TEST:-} == 1 && -n ${OMS_TEST_PROJECT_PROC_PATHS+set} ]]; then
+    local entry
+    while IFS= read -r entry; do
+      [[ -n $entry ]] && PROJECT_PROC_PATHS+=("$entry")
+    done <<<"$OMS_TEST_PROJECT_PROC_PATHS"
+    PROJECT_PROC_OK=1
+    return 0
+  fi
+  [[ -d /proc/self ]] || return 1
+  local pid_dir pid path arg
+  local -A seen=()
+  local -a fd_dirs=()
+  for pid_dir in /proc/[0-9]*; do
+    [[ -O $pid_dir ]] || continue
+    pid=${pid_dir##*/}
+    [[ $pid == "$$" ]] && continue
+    for path in "$(readlink -- "$pid_dir/cwd" 2>/dev/null)" "$(readlink -- "$pid_dir/exe" 2>/dev/null)"; do
+      [[ $path == /* && -z ${seen[$path]:-} ]] || continue
+      seen[$path]=1
+      PROJECT_PROC_PATHS+=("$path")
+    done
+    if [[ -r $pid_dir/cmdline ]]; then
+      {
+        while IFS= read -r -d '' arg; do
+          arg=${arg#--*=}
+          [[ $arg == /* && -z ${seen[$arg]:-} ]] || continue
+          seen[$arg]=1
+          PROJECT_PROC_PATHS+=("$arg")
+        done <"$pid_dir/cmdline"
+      } 2>/dev/null || true
+    fi
+    if [[ -r $pid_dir/environ ]]; then
+      {
+        while IFS= read -r -d '' arg; do
+          [[ $arg == VIRTUAL_ENV=/* ]] || continue
+          arg=${arg#VIRTUAL_ENV=}
+          [[ -z ${seen[$arg]:-} ]] || continue
+          seen[$arg]=1
+          PROJECT_PROC_PATHS+=("$arg")
+        done <"$pid_dir/environ"
+      } 2>/dev/null || true
+    fi
+    [[ -d $pid_dir/fd && -r $pid_dir/fd ]] && fd_dirs+=("$pid_dir/fd")
+  done
+  if ((${#fd_dirs[@]})); then
+    while IFS= read -r path; do
+      [[ $path == "$HOME"/* && -z ${seen[$path]:-} ]] || continue
+      seen[$path]=1
+      PROJECT_PROC_PATHS+=("$path")
+    done < <(find "${fd_dirs[@]}" -maxdepth 1 -type l -printf '%l\n' 2>/dev/null)
+  fi
+  PROJECT_PROC_OK=1
+  return 0
+}
+
+project_in_use() {
+  local project=$1 root=$2 d path
+  local -a workspaces=()
+  ((PROJECT_PROC_OK)) || return 0
+  d=$project
+  while [[ $d == "$root" || $d == "$root"/* ]]; do
+    if [[ -f $d/pnpm-workspace.yaml || -f $d/lerna.json || -f $d/nx.json || -f $d/turbo.json ]] ||
+      { [[ -f $d/package.json ]] && grep -q '"workspaces"' "$d/package.json" 2>/dev/null; }; then
+      workspaces+=("$d")
+    fi
+    [[ $d == "$root" ]] && break
+    d=${d%/*}
+  done
+  for path in "${PROJECT_PROC_PATHS[@]}"; do
+    [[ $path == "$project" || $path == "$project"/* ]] && return 0
+    for d in "${workspaces[@]}"; do
+      [[ $path == "$d"/* ]] && return 0
+    done
+  done
+  return 1
+}
 
 artifact_kind() {
   local dir=$1 parent=${1%/*} name=${1##*/} markers=() marker
@@ -67,7 +154,8 @@ git_tracked() {
 
 changed_recently() {
   local found
-  found=$(find "$@" -newermt "-$OMS_STALE_DAYS days" -print -quit 2>/dev/null) || return 0
+  found=$(find "$@" \( -path '*/node_modules/.vite' -o -path '*/node_modules/.vitest' \) -prune -o \
+    ! -name .DS_Store -newermt "-$OMS_STALE_DAYS days" -print -quit 2>/dev/null) || return 0
   [[ -n $found ]]
 }
 
@@ -80,11 +168,24 @@ project_active() {
 SKIP_REASON=""
 
 artifact_removable() {
-  if project_active "$1"; then
+  local dir=$1 root=$2
+  if has_nested_mount "$dir"; then
+    SKIP_REASON="contains a mount point"
+    return 1
+  fi
+  if is_cloud_sync_dir "$dir"; then
+    SKIP_REASON="inside a cloud sync folder"
+    return 1
+  fi
+  if project_in_use "${dir%/*}" "$root"; then
+    SKIP_REASON="a running process uses this project"
+    return 1
+  fi
+  if project_active "$dir"; then
     SKIP_REASON="the project changed recently"
     return 1
   fi
-  if git_tracked "$1"; then
+  if git_tracked "$dir"; then
     SKIP_REASON="git tracks files in it"
     return 1
   fi
@@ -94,14 +195,19 @@ scan_project-artifacts() {
   local roots=() root dir names=() kinds=()
   IFS=: read -r -a roots <<<"$OMS_PROJECT_DIRS"
   ARTIFACTS=()
+  ARTIFACT_ROOTS=()
+  project_proc_snapshot || return 1
   for root in "${roots[@]}"; do
     [[ -d $root && ! -L $root && $root != "$HOME" ]] || continue
+    is_cloud_sync_dir "$root" && continue
+    has_nested_mount "$root" && continue
     while IFS= read -r -d '' dir; do
       [[ ${dir%/*} == "$HOME" ]] && continue
       path_covered "$dir" && continue
       artifact_kind "$dir" || continue
-      artifact_removable "$dir" || continue
+      artifact_removable "$dir" "$root" || continue
       ARTIFACTS+=("$dir")
+      ARTIFACT_ROOTS+=("$root")
     done < <(find "$root" -maxdepth 6 -type d \( "${ARTIFACT_MATCH[@]}" \) -prune -print0 2>/dev/null)
   done
   ((${#ARTIFACTS[@]})) || return 1
@@ -117,9 +223,14 @@ scan_project-artifacts() {
 }
 
 clean_project-artifacts() {
-  local dir failed=0
-  for dir in "${ARTIFACTS[@]}"; do
-    if ! artifact_removable "$dir"; then
+  local i dir failed=0
+  project_proc_snapshot || {
+    oplog "SKIPPED project-artifacts, could not inspect running processes"
+    return 0
+  }
+  for i in "${!ARTIFACTS[@]}"; do
+    dir=${ARTIFACTS[$i]}
+    if ! artifact_removable "$dir" "${ARTIFACT_ROOTS[$i]}"; then
       oplog "SKIPPED $dir, $SKIP_REASON"
       continue
     fi

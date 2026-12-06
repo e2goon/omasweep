@@ -2,7 +2,7 @@
 
 target docker-build "Containers" safe 0 "Docker build cache" "docker builder prune"
 target docker-images "Containers" review 0 "Unused Docker images" "every image no container uses, pulled again when needed"
-target podman-images "Containers" review 0 "Unused Podman images" "every image no container uses, pulled again when needed"
+target podman-images "Containers" review 0 "Unused Podman images" "unused images (keeps Omarchy local AI runtimes)"
 
 declare -A ENGINE_DF ENGINE_JOB ENGINE_OUT ENGINE_MODE
 
@@ -33,15 +33,13 @@ engine_df() {
 }
 
 prefetch_engines() {
-  local engine file
-  for engine in docker podman; do
-    have "$engine" || continue
-    file=$(mktemp -t omasweep.XXXXXX) || continue
-    TEMP_FILES+=("$file")
-    ENGINE_OUT[$engine]=$file
-    engine_df "$engine" >"$file" &
-    ENGINE_JOB[$engine]=$!
-  done
+  local file
+  have docker || return 0
+  file=$(mktemp -t omasweep.XXXXXX) || return 0
+  TEMP_FILES+=("$file")
+  ENGINE_OUT[docker]=$file
+  engine_df docker >"$file" &
+  ENGINE_JOB[docker]=$!
 }
 
 engine_ready() {
@@ -102,10 +100,65 @@ clean_docker-images() {
   engine_run docker image prune -af
 }
 
+PODMAN_PRUNE_IDS=()
+
+local_ai_protected_refs() {
+  have jq || return 0
+  local files=() file
+  shopt -s nullglob
+  files=("$STATE/omarchy/agent-local/models/"*.json "$STATE/omarchy/agent-local/installing/"*.json)
+  shopt -u nullglob
+  for file in "${files[@]}"; do
+    [[ -f $file ]] || continue
+    jq -r '.image // empty' "$file" 2>/dev/null
+  done
+}
+
+podman_collect_prunable() {
+  have podman && have jq || return 1
+  PODMAN_PRUNE_IDS=()
+  local used_ids protected_refs images_json line id size total=0
+  used_ids=$(timeout 10 podman ps -a --no-trunc --format '{{.ImageID}}' 2>/dev/null) || return 1
+  images_json=$(timeout 15 podman images --format json 2>/dev/null) || return 1
+  [[ -n $images_json ]] || return 1
+  protected_refs=$(local_ai_protected_refs)
+
+  while IFS=$'\t' read -r id size; do
+    [[ -n $id ]] || continue
+    PODMAN_PRUNE_IDS+=("$id")
+    [[ $size =~ ^[0-9]+$ ]] && total=$((total + size))
+  done < <(jq -r \
+    --arg used "$used_ids" \
+    --arg refs "$protected_refs" '
+      ($used | split("\n") | map(select(length > 0) | sub("^sha256:"; ""))) as $used_list |
+      ($refs | split("\n") | map(select(length > 0))) as $ref_list |
+      def norm_id: sub("^sha256:"; "");
+      def ref_match($r):
+        ($r | split("@")[1] // "") as $rdigest |
+        (startswith("ghcr.io/omacom/omarchy-local-ai/") or . == $r or ($rdigest != "" and endswith("@" + $rdigest)));
+      def is_local_ai:
+        ((.Names // []) + (.RepoDigests // []) + ([.Repository // empty])) as $all |
+        any($all[]; . != "" and (startswith("ghcr.io/omacom/omarchy-local-ai/") or any($ref_list[]; . as $r | ($all | any(ref_match($r))))));
+      .[] |
+      ((.Id // "") | norm_id) as $nid |
+      select($nid != "" and ($used_list | index($nid) | not) and (is_local_ai | not)) |
+      "\(.Id)\t\(.Size // 0)"
+    ' <<<"$images_json" 2>/dev/null)
+
+  ((${#PODMAN_PRUNE_IDS[@]})) || return 1
+  SCAN_BYTES=$total
+  return 0
+}
+
 scan_podman-images() {
-  engine_reclaimable podman "Images"
+  podman_collect_prunable || return 1
+  ((SCAN_BYTES > 0)) || return 1
 }
 
 clean_podman-images() {
-  engine_run podman image prune -af
+  if ! podman_collect_prunable; then
+    return 0
+  fi
+  ((${#PODMAN_PRUNE_IDS[@]})) || return 0
+  run podman rmi "${PODMAN_PRUNE_IDS[@]}"
 }
