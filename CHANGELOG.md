@@ -33,6 +33,9 @@ Made for Omarchy 4.6 and synced with Mole's Linux safety rules. Update with
   Lutris login tokens (`lutris/installer` and `lutris/shaders` only), Wine non-`.msi` files,
   Flatpak Playwright/GPU/AI caches, active AI CLI executables, and projects in active processes,
   cloud sync folders, or nested mount points.
+- **Stronger symlink and traversal safety:** Rejects symlinks in any ancestor directory under `$HOME`,
+  validates canonical paths for both cleanup and whitelist entries, and deletes using race-free
+  `O_DIRECTORY | O_NOFOLLOW` directory-FD traversal.
 - **Tool validation:** Validates `CARGO_HOME`, `RUSTUP_HOME`, `COREPACK_HOME`, and `MISE_CACHE_DIR`
   before use; unsets `GOFLAGS` and scales `go clean` timeout; skips `uv` cleanup when `uv` is absent.
 - **New targets and fixes:** Added `~/.cache/bun` to `bun`, `editor-extensions` (`.obsolete`),
@@ -135,6 +138,9 @@ Omarchy 4.6과 Mole Linux 안전 규칙에 맞춘 버전입니다. `omarchy plug
   보호합니다.
 - **도구 검증:** `CARGO_HOME`, `RUSTUP_HOME`, `COREPACK_HOME`, `MISE_CACHE_DIR`을 검증하고, `go clean` 시
   `GOFLAGS`를 해제하며 용량에 따라 타임아웃을 조정합니다. `uv`가 없으면 직접 삭제하지 않고 건너뜁니다.
+- **중간 심볼릭 링크 차단 및 안전 삭제:** `$HOME` 아래 모든 상위 디렉터리의 심볼릭 링크를 거부하고,
+  삭제 대상과 화이트리스트 경로를 정규 경로로 재검증하며 `O_DIRECTORY | O_NOFOLLOW` 기반 디렉터리 FD
+  순회로 안전하게 삭제합니다.
 - **추가된 정리 대상:** `bun`에 `~/.cache/bun`을 추가하고, `editor-extensions`(`.obsolete`), `oh-my-zsh`
   (`completions/` 보존), `webkitgtk`, `telegram`, `thunderbird`와 `tool-caches` 하위 항목(`Turbo`, `Parcel`,
   `Expo`, `rbenv`, `sccache`, `Terraform`, `Dart`, `Docker Buildx`, `Bazel`, Playwright MCP 프로필 캐시)을

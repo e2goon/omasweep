@@ -18,9 +18,9 @@ scan_wine-caches() {
     base_ok=1
     base_bytes=$SCAN_BYTES
   fi
-  if [[ -d $CACHE/wine && ! -L $CACHE/wine ]] && ! path_covered "$CACHE/wine" && ! has_nested_mount "$CACHE/wine"; then
+  if [[ -d $CACHE/wine && ! -L $CACHE/wine ]] && path_confined "$CACHE/wine" 0 && ! path_covered "$CACHE/wine" && ! has_nested_mount "$CACHE/wine"; then
     while IFS= read -r msi; do
-      path_safe "$msi" || continue
+      path_confined "$msi" 0 || continue
       path_covered "$msi" && continue
       WINE_MSI_FILES+=("$msi")
     done < <(find "$CACHE/wine" -maxdepth 1 -type f -name '*.msi' 2>/dev/null)

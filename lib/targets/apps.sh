@@ -29,7 +29,7 @@ discover_app_caches() {
     app=${dir##*/}
     [[ $BROWSER_CONFIG_DIRS == *" $app "* ]] && continue
     [[ -d $dir/GPUCache || -d "$dir/Code Cache" ]] || continue
-    [[ -L $dir ]] && continue
+    path_confined "$dir" 0 || continue
     name=${app// /%20}
     process=${app,,}
     process=${process// /-}
@@ -56,6 +56,7 @@ discover_flatpak_caches() {
   shopt -s nullglob dotglob
   for dir in "$HOME"/.var/app/*/cache; do
     [[ -d $dir && ! -L $dir ]] || continue
+    path_confined "$dir" 0 || continue
     app=${dir%/cache}
     app=${app##*/}
     for child in "$dir"/*; do
