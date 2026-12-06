@@ -286,12 +286,21 @@ fi
 if command -v omarchy >/dev/null 2>&1; then
   check "omarchy plugin validate" omarchy plugin validate "$ROOT"
 fi
-QMLLINT=$(command -v qmllint || command -v /usr/lib/qt6/bin/qmllint || true)
+QMLLINT=""
+for candidate in /usr/lib/qt6/bin/qmllint "$(command -v qmllint-qt6 || true)" "$(command -v qmllint6 || true)" "$(command -v qmllint || true)"; do
+  [[ -n $candidate && -x $candidate ]] || continue
+  if "$candidate" --version 2>/dev/null | grep -qE '^qmllint ([6-9]|[1-9][0-9])\.'; then
+    QMLLINT=$candidate
+    break
+  fi
+done
 if [[ -n $QMLLINT && -d ${OMARCHY_PATH:-/usr/share/omarchy}/shell ]]; then
   mkdir -p "$WORK/qml"
   ln -s "${OMARCHY_PATH:-/usr/share/omarchy}/shell" "$WORK/qml/qs"
-  lint=$("$QMLLINT" -I "$WORK/qml" "$ROOT/BarWidget.qml" 2>&1 | grep '^Warning' | grep -vE '\[(missing-property|signal-handler-parameters)\]$')
-  check "qmllint finds nothing beyond the shell's untyped bar object" test -z "$lint"
+  qmllint_rc=0
+  qmllint_out=$("$QMLLINT" -I "$WORK/qml" "$ROOT/BarWidget.qml" 2>&1) || qmllint_rc=$?
+  lint=$(printf '%s\n' "$qmllint_out" | grep -E '^(Error|Warning):' | grep -vE '^Warning:.*\[(missing-property|signal-handler-parameters)\]$' || true)
+  check "qmllint finds nothing beyond the shell's untyped bar object" test "$qmllint_rc" -eq 0 -a -z "$lint"
 fi
 long_labels=$(bash -c 'source "$1/lib/ui.sh"; source "$1/lib/core.sh"; source "$1/lib/engine.sh"
   for module in "$1"/lib/targets/*.sh; do source "$module"; done
