@@ -4,11 +4,14 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 BarWidget {
   id: root
   moduleName: "io.github.e2goon.omasweep"
+
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
   property bool popupOpen: false
   property bool scanning: false
@@ -30,12 +33,15 @@ BarWidget {
   readonly property var topTargets: readyTargets.slice(0, 6)
   readonly property int safeCount: readyTargets.filter(function(t) { return t.tier === "safe" }).length
   readonly property int busyCount: targets.length - readyTargets.length
-  readonly property color dim: Qt.darker(root.bar.foreground, 1.35)
+  readonly property color popupText: Commons.Color.popups.text
+  readonly property color popupDim: Util.alpha(popupText, 0.65)
+  readonly property string popupFont: Style.font.family
   // omarchy update refuses to run with less than 10 GiB free on /.
   readonly property real updateFloorBytes: 10 * 1073741824
   readonly property bool lowSpace: rootFreeBytes >= 0 && rootFreeBytes < updateFloorBytes
-  readonly property string lowSpaceText: "Only " + humanSize(rootFreeBytes) + " free on /, omarchy update needs "
-    + humanSize(updateFloorBytes)
+  readonly property string lowSpaceText: strings.t("lowSpace")
+    .arg(humanSize(rootFreeBytes))
+    .arg(humanSize(updateFloorBytes))
 
   readonly property bool opened: popupOpen
 
@@ -54,11 +60,11 @@ BarWidget {
 
   function humanSize(bytes) {
     var value = Number(bytes)
-    if (!isFinite(value) || value < 0) return "unknown"
-    if (value === 0) return "0 B"
+    if (!isFinite(value) || value < 0) return strings.t("size.unknown")
+    if (value === 0) return Commons.I18n.formatNumber(0, 0) + " B"
     var units = ["B", "KB", "MB", "GB", "TB"]
     var i = Math.min(Math.floor(Math.log(value) / Math.log(1024)), units.length - 1)
-    return (value / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 1) + " " + units[i]
+    return Commons.I18n.formatNumber(value / Math.pow(1024, i), i === 0 ? 0 : 1) + " " + units[i]
   }
 
   function compactSize(bytes) {
@@ -99,10 +105,10 @@ BarWidget {
   }
 
   function statusText() {
-    if (scanning && !scanned) return "Scanning…"
-    if (failed) return "Scan failed"
-    if (safeBytes > 0) return safeCount + " safe items"
-    return "Already tidy"
+    if (scanning && !scanned) return strings.t("status.scanning")
+    if (failed) return strings.t("status.failed")
+    if (safeBytes > 0) return strings.tn("status.safeItems", safeCount).arg(Commons.I18n.formatNumber(safeCount, 0))
+    return strings.t("status.tidy")
   }
 
   implicitWidth: button.implicitWidth
@@ -156,8 +162,8 @@ BarWidget {
     text: root.showSize && !root.vertical && root.scanned && root.safeBytes > 0 ? "󰃢 " + root.compactSize(root.safeBytes) : "󰃢"
     active: root.lowSpace
     tooltipText: root.lowSpace ? root.lowSpaceText
-      : root.scanned ? root.humanSize(root.safeBytes) + " safe to sweep" : "omasweep"
-    onPressed: function(b) { if (b === Qt.LeftButton) root.toggle() }
+      : root.scanned ? strings.t("tooltip.safe").arg(root.humanSize(root.safeBytes)) : strings.t("title")
+    onPressed: function(b) { if (b === Qt.LeftButton) root.toggle(); else if (b === Qt.RightButton) root.scan() }
   }
 
   PopupCard {
@@ -184,16 +190,18 @@ BarWidget {
           spacing: Style.space(2)
 
           Text {
-            text: "omasweep"
-            color: root.bar.foreground
-            font.family: root.bar.fontFamily
+            textFormat: Text.PlainText
+            text: strings.t("title")
+            color: root.popupText
+            font.family: root.popupFont
             font.pixelSize: Style.font.subtitle
             font.bold: true
           }
           Text {
+            textFormat: Text.PlainText
             text: root.statusText().toUpperCase()
-            color: root.dim
-            font.family: root.bar.fontFamily
+            color: root.popupDim
+            font.family: root.popupFont
             font.pixelSize: Style.font.caption
             font.bold: true
             font.letterSpacing: 0.8
@@ -205,9 +213,9 @@ BarWidget {
           anchors.verticalCenter: parent.verticalCenter
           iconText: "󰑐"
           iconSpinning: root.scanning
-          foreground: root.bar.foreground
+          foreground: root.popupText
           enabled: !root.scanning
-          tooltipText: "Scan again"
+          tooltipText: strings.t("refresh.tooltip")
           onClicked: root.scan()
         }
       }
@@ -216,8 +224,8 @@ BarWidget {
         width: parent.width
         height: hero.implicitHeight + Style.space(24)
         radius: Style.cornerRadius
-        color: Style.normalFillFor(root.bar.foreground, Color.accent)
-        borderSpec: Border.controlSpec("normal", root.bar.foreground, Color.accent)
+        color: Style.normalFillFor(root.popupText, Commons.Color.accent)
+        borderSpec: Border.controlSpec("normal", root.popupText, Commons.Color.accent)
 
         Column {
           id: hero
@@ -226,18 +234,20 @@ BarWidget {
           spacing: Style.space(2)
 
           Text {
-            text: root.scanned ? root.humanSize(root.safeBytes) : "—"
-            color: root.bar.foreground
-            font.family: root.bar.fontFamily
+            textFormat: Text.PlainText
+            text: root.scanned ? root.humanSize(root.safeBytes) : "-"
+            color: root.popupText
+            font.family: root.popupFont
             font.pixelSize: Style.font.displayLarge
             font.bold: true
           }
           Text {
+            textFormat: Text.PlainText
             text: root.scanned
-              ? "safe to sweep · " + root.humanSize(root.freeBytes) + " free"
-              : "measuring caches, packages, and Docker"
-            color: root.dim
-            font.family: root.bar.fontFamily
+              ? strings.t("hero.safePrefix") + " - " + strings.t("hero.summary").arg(root.humanSize(root.freeBytes))
+              : strings.t("hero.measuring")
+            color: root.popupDim
+            font.family: root.popupFont
             font.pixelSize: Style.font.bodySmall
           }
         }
@@ -246,9 +256,10 @@ BarWidget {
       Text {
         visible: root.lowSpace
         width: parent.width
+        textFormat: Text.PlainText
         text: root.lowSpaceText
-        color: root.bar.urgent
-        font.family: root.bar.fontFamily
+        color: root.bar ? root.bar.urgent : Commons.Color.bar.active
+        font.family: root.popupFont
         font.pixelSize: Style.font.bodySmall
         font.bold: true
         wrapMode: Text.Wrap
@@ -260,10 +271,10 @@ BarWidget {
         visible: root.topTargets.length > 0
 
         PanelSectionHeader {
-          text: "TOP ITEMS"
-          color: root.bar.foreground
-          foreground: root.bar.foreground
-          fontFamily: root.bar.fontFamily
+          text: strings.t("section.topItems")
+          color: root.popupText
+          foreground: root.popupText
+          fontFamily: root.popupFont
         }
 
         Repeater {
@@ -281,18 +292,20 @@ BarWidget {
               anchors.right: rowSize.left
               anchors.rightMargin: Style.space(8)
               elide: Text.ElideRight
+              textFormat: Text.PlainText
               text: (targetRow.modelData.tier === "safe" ? "●  " : "○  ") + targetRow.modelData.label + (targetRow.modelData.sudo ? "  󰒃" : "")
-              color: targetRow.modelData.tier === "safe" ? root.bar.foreground : root.dim
-              font.family: root.bar.fontFamily
+              color: targetRow.modelData.tier === "safe" ? root.popupText : root.popupDim
+              font.family: root.popupFont
               font.pixelSize: Style.font.body
             }
             Text {
               id: rowSize
               anchors.right: parent.right
+              textFormat: Text.PlainText
               text: root.humanSize(targetRow.modelData.bytes)
-              color: targetRow.modelData.bytes < 0 ? root.dim
-                : targetRow.modelData.bytes >= 1073741824 ? Color.accent : root.bar.foreground
-              font.family: root.bar.fontFamily
+              color: targetRow.modelData.bytes < 0 ? root.popupDim
+                : targetRow.modelData.bytes >= 1073741824 ? Commons.Color.accent : root.popupText
+              font.family: root.popupFont
               font.pixelSize: Style.font.body
               font.bold: targetRow.modelData.bytes >= 1073741824
             }
@@ -302,15 +315,16 @@ BarWidget {
         Text {
           visible: root.busyCount > 0
           width: parent.width
-          text: root.busyCount + " more skipped while their app is open"
-          color: root.dim
-          font.family: root.bar.fontFamily
+          textFormat: Text.PlainText
+          text: strings.tn("busy.skipped", root.busyCount).arg(Commons.I18n.formatNumber(root.busyCount, 0))
+          color: root.popupDim
+          font.family: root.popupFont
           font.pixelSize: Style.font.caption
           wrapMode: Text.Wrap
         }
       }
 
-      PanelSeparator { foreground: root.bar.foreground }
+      PanelSeparator { foreground: root.popupText }
 
       Row {
         width: parent.width
@@ -318,9 +332,9 @@ BarWidget {
 
         Button {
           width: (parent.width - parent.spacing) * 0.6
-          text: "Sweep"
+          text: strings.t("action.sweep")
           iconText: "󰃢"
-          foreground: root.bar.foreground
+          foreground: root.popupText
           selected: true
           bordered: true
           verticalPadding: Style.space(9)
@@ -328,9 +342,9 @@ BarWidget {
         }
         Button {
           width: (parent.width - parent.spacing) * 0.4
-          text: "Preview"
+          text: strings.t("action.preview")
           iconText: "󰈈"
-          foreground: root.bar.foreground
+          foreground: root.popupText
           bordered: true
           verticalPadding: Style.space(9)
           onClicked: root.launch(["--dry-run"])
@@ -343,16 +357,18 @@ BarWidget {
 
         Text {
           width: parent.width
-          text: "Opens a terminal where you pick and confirm every item."
-          color: root.dim
-          font.family: root.bar.fontFamily
+          textFormat: Text.PlainText
+          text: strings.t("footer.hint")
+          color: root.popupDim
+          font.family: root.popupFont
           font.pixelSize: Style.font.caption
           wrapMode: Text.Wrap
         }
         Text {
-          text: "●  preselected     ○  opt-in     󰒃  asks for sudo"
-          color: root.dim
-          font.family: root.bar.fontFamily
+          textFormat: Text.PlainText
+          text: strings.t("footer.legend")
+          color: root.popupDim
+          font.family: root.popupFont
           font.pixelSize: Style.font.caption
         }
       }

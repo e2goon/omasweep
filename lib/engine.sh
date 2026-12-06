@@ -90,11 +90,35 @@ FLATPAK_RUNNING=""
 PROC_NAMES=""
 PROC_ARGS=()
 PROC_TAKEN=0
+PROC_EXES=()
+PROC_EXES_TAKEN=0
 
 reset_busy_cache() {
   LOCK_CACHE=()
   FLATPAK_RUNNING=""
   PROC_TAKEN=0
+  PROC_EXES_TAKEN=0
+}
+
+proc_exes_snapshot() {
+  ((PROC_EXES_TAKEN)) && return 0
+  PROC_EXES_TAKEN=1
+  PROC_EXES=()
+  if [[ ${OMS_TEST:-} == 1 && -n ${OMS_TEST_PROC_EXES:-} ]]; then
+    local entry
+    while IFS= read -r entry; do
+      [[ -n $entry ]] && PROC_EXES+=("$entry")
+    done < <(printf '%s\n' "${OMS_TEST_PROC_EXES//:/$'\n'}")
+    return 0
+  fi
+  local pid_dir exe
+  for pid_dir in /proc/[0-9]*; do
+    [[ -O $pid_dir ]] || continue
+    [[ ${pid_dir##*/} == "$$" ]] && continue
+    exe=$(readlink -- "$pid_dir/exe" 2>/dev/null) || continue
+    PROC_EXES+=("${exe% (deleted)}")
+  done
+  return 0
 }
 
 proc_snapshot() {
@@ -110,11 +134,16 @@ proc_snapshot() {
   done < <(ps -u "$UID" -o pid=,args= 2>/dev/null)
 }
 
-lock_alive() {
+lock_pid() {
   local lock=$1 target pid
   target=$(readlink "$lock" 2>/dev/null) || return 1
   pid=${target##*[-+]}
-  [[ $pid =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null
+  [[ $pid =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null || return 1
+  printf '%s' "$pid"
+}
+
+lock_alive() {
+  lock_pid "$1" >/dev/null
 }
 
 token_busy() {
@@ -134,6 +163,21 @@ token_busy() {
       for args in "${PROC_ARGS[@]}"; do
         [[ $args =~ $pattern ]] && return 0
       done
+      return 1
+      ;;
+    imatch:*)
+      local pattern=${token#imatch:} args was_nocase=0
+      pattern=${pattern//%20/ }
+      proc_snapshot
+      shopt -q nocasematch && was_nocase=1
+      shopt -s nocasematch
+      for args in "${PROC_ARGS[@]}"; do
+        if [[ $args =~ $pattern ]]; then
+          ((was_nocase)) || shopt -u nocasematch
+          return 0
+        fi
+      done
+      ((was_nocase)) || shopt -u nocasematch
       return 1
       ;;
     name:*)
@@ -181,7 +225,7 @@ busy_label() {
   done
   for token in $spec; do
     case $token in
-      lock:* | match:* | flatpak:*) continue ;;
+      lock:* | match:* | imatch:* | flatpak:*) continue ;;
       *)
         printf '%s' "$token"
         return
@@ -210,6 +254,7 @@ resolve_paths() {
       [[ -e $match && ! -L $match ]] || continue
       path_safe "$match" || continue
       path_covered "$match" && continue
+      has_nested_mount "$match" && continue
       if [[ -n $busy ]] && busy_spec "$busy"; then
         PATH_SKIPPED+=("${name:-$match}")
         continue
@@ -267,6 +312,8 @@ clean_paths() {
   return "$failed"
 }
 
+SCAN_PREWARM=0
+
 scan_target() {
   local id=$1
   SCAN_BYTES=0
@@ -275,13 +322,14 @@ scan_target() {
   SCAN_OPEN=""
   SCAN_TIER=${T_TIER[$id]}
   SCAN_SUDO=${T_SUDO[$id]}
+  SCAN_PREWARM=0
   target_whitelisted "$id" && return 1
   if declare -F "scan_$id" >/dev/null; then
     "scan_$id" || return 1
   else
     scan_paths "$id" || return 1
   fi
-  if [[ -z $SCAN_BUSY && -n ${T_BUSY[$id]} ]] && busy_spec "${T_BUSY[$id]}"; then
+  if ((SCAN_PREWARM == 0)) && [[ -z $SCAN_BUSY && -n ${T_BUSY[$id]} ]] && busy_spec "${T_BUSY[$id]}"; then
     SCAN_BUSY=$(busy_label "${T_BUSY[$id]}")
   fi
   if [[ -n $SCAN_BUSY ]]; then
@@ -306,7 +354,7 @@ clean_target() {
   local id=$1
   CLEAN_SKIPPED=0
   reset_busy_cache
-  if [[ -n ${T_BUSY[$id]} ]] && busy_spec "${T_BUSY[$id]}"; then
+  if [[ ${BROWSER_PREWARM_READY[$id]:-} != 1 ]] && [[ -n ${T_BUSY[$id]} ]] && busy_spec "${T_BUSY[$id]}"; then
     oplog "SKIPPED $id, $(busy_label "${T_BUSY[$id]}") is running"
     CLEAN_SKIPPED=1
     return 0

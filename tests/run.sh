@@ -51,7 +51,9 @@ oms() {
     OMS_COREDUMP_DIR="$SANDBOX/coredump" OMS_PACMAN_CACHE_DIR="$SANDBOX/pkg" \
     OMS_DOCKER_SOCKET="$WORK/docker.sock" \
     OMS_DOCKER_ROOT="$SANDBOX/docker-root" \
-    OMS_TEST=1 OMS_TEST_CALLS="$CALLS" NO_COLOR=1 \
+    OMS_TEST=1 OMS_TEST_CALLS="$CALLS" \
+    OMS_TEST_PROJECT_PROC_PATHS="${OMS_TEST_PROJECT_PROC_PATHS-}" \
+    NO_COLOR=1 \
     "$OMS" "$@"
 }
 
@@ -296,6 +298,11 @@ long_labels=$(bash -c 'source "$1/lib/ui.sh"; source "$1/lib/core.sh"; source "$
   for id in "${TARGET_IDS[@]}"; do ((${#T_LABEL[$id]} > 26)) && echo "$id"; done' _ "$ROOT")
 check "target labels fit the table" test -z "$long_labels"
 check "manifest version matches oms" test "$(jq -r .version "$ROOT/manifest.json")" = "$("$OMS" version | cut -d' ' -f2)"
+for lang in en ko; do
+  check "i18n/$lang.json is valid JSON" jq -e . "$ROOT/i18n/$lang.json"
+done
+plain_missing=$(awk '/Text \{/{in_text=1; ok=0} in_text && /textFormat:[[:space:]]*Text\.PlainText/{ok=1} in_text && /\}/{if(!ok) print NR; in_text=0}' "$ROOT/BarWidget.qml")
+check "BarWidget Text elements set Text.PlainText" test -z "$plain_missing"
 for fn in opened popoutSwitchClosing "function open" "function close" "function toggle" "function closeForPopoutSwitch"; do
   check "bar widget exposes ${fn#function }" grep -q "$fn" "$ROOT/BarWidget.qml"
 done
@@ -438,7 +445,7 @@ check "Zed extensions stay" test -f "$SANDBOX/.local/share/zed/extensions/instal
 check "oldest Copilot CLI version is removed" test ! -e "$SANDBOX/.copilot/pkg/linux-x64/1.0.0"
 check "active and newest Copilot CLI versions stay" test -f "$SANDBOX/.copilot/pkg/linux-x64/1.1.0/copilot" -a -f "$SANDBOX/.copilot/pkg/linux-x64/1.2.0/copilot"
 check "GitHub CLI cache is cleared by gh" called "gh config clear-cache"
-check "kubectl cache is emptied" test ! -e "$SANDBOX/.kube/cache/discovery"
+check "kubectl cache is emptied" test ! -e "$SANDBOX/.kube/cache/discovery/x"
 check "kubectl config stays" test -f "$SANDBOX/.kube/config"
 check "OpenCode cache is emptied" test ! -e "$SANDBOX/.cache/opencode/node_modules"
 check "OpenCode sessions stay" test -f "$SANDBOX/.local/share/opencode/storage/session/s.json"
@@ -467,6 +474,200 @@ check "service worker storage survives --all" test -f "$SANDBOX/.config/chromium
 check "stale tox environments are removed" test ! -e "$SANDBOX/Work/pyproj/.tox"
 check "an untracked build folder in a git project is removed" test ! -e "$SANDBOX/Work/gitproj/.turbo"
 check "a folder git tracks is kept whatever its name" test -f "$SANDBOX/Work/gitproj/coverage/report.html"
+
+printf '\nOmarchy 4.6 & Mole safety\n'
+seed
+blob "$SANDBOX/.npm/_npx/pkg/index.js" 10000
+blob "$SANDBOX/.cache/bun/install/pkg.tgz" 10000
+blob "$SANDBOX/.cache/deno/deps/http/x" 10000
+blob "$SANDBOX/.cache/deno/location_data/kv.sqlite" 10000
+blob "$SANDBOX/.cache/JetBrains/IntelliJIdea2026.1/log/idea.log" 10000
+blob "$SANDBOX/.cache/JetBrains/IntelliJIdea2026.1/LocalHistory/changes.storageData" 10000
+blob "$SANDBOX/.cache/coursier/v1/scala.jar" 10000
+blob "$SANDBOX/.kube/cache/exec-cred/token" 10
+blob "$SANDBOX/.cache/lutris/installer/game.tar.gz" 10000
+blob "$SANDBOX/.cache/lutris/tokens/gog.token" 10
+blob "$SANDBOX/.cache/wine/gecko.msi" 10000
+blob "$SANDBOX/.cache/wine/notes.txt" 10
+blob "$SANDBOX/.var/app/org.example.Idle/cache/ms-playwright/chromium/bin" 10000
+blob "$SANDBOX/.var/app/org.example.Idle/cache/mesa_shader_cache/s" 10000
+blob "$SANDBOX/.var/app/org.example.Idle/cache/JetBrains/Idea/log/a.log" 10000
+blob "$SANDBOX/.var/app/org.example.Idle/cache/JetBrains/Idea/LocalHistory/h.dat" 10000
+blob "$SANDBOX/.config/BraveSoftware/Brave-Origin/Default/GPUCache/data_0" 10000
+blob "$SANDBOX/.cache/Ladybird/Cache/a" 10000
+blob "$SANDBOX/.config/google-chrome/OptGuideOnDeviceClassifierModel/m.bin" 10000
+blob "$SANDBOX/.config/google-chrome/optimization_guide_model_store/m.bin" 10000
+blob "$SANDBOX/.oh-my-zsh/cache/completions/_git" 10
+blob "$SANDBOX/.oh-my-zsh/cache/gitstatus/cache" 10000
+blob "$SANDBOX/.cache/webkitgtk/WebKitCache/d" 10000
+blob "$SANDBOX/.cache/webkitgtk/CacheStorage/db" 10
+blob "$SANDBOX/.local/share/TelegramDesktop/tdata/user_data/cache/c" 10000
+blob "$SANDBOX/.cache/thunderbird/prof1.default/cache2/entries/e" 10000
+mkdir -p "$SANDBOX/.vscode/extensions/old.ext-1.0.0" "$SANDBOX/.vscode/extensions/keep.ext-2.0.0"
+printf '{"old.ext-1.0.0":true,"keep.ext-2.0.0":false}\n' >"$SANDBOX/.vscode/extensions/.obsolete"
+blob "$SANDBOX/.vscode/extensions/old.ext-1.0.0/index.js" 10000
+blob "$SANDBOX/.vscode/extensions/keep.ext-2.0.0/index.js" 10000
+blob "$SANDBOX/Dropbox/proj/package.json" 10
+blob "$SANDBOX/Dropbox/proj/node_modules/x.js" 10000
+find "$SANDBOX/Dropbox" -exec touch -h -d '90 days ago' {} +
+blob "$SANDBOX/Work/busyproj/package.json" 10
+blob "$SANDBOX/Work/busyproj/node_modules/x.js" 10000
+find "$SANDBOX/Work/busyproj" -exec touch -h -d '90 days ago' {} +
+blob "$SANDBOX/Work/mountproj/package.json" 10
+blob "$SANDBOX/Work/mountproj/node_modules/x.js" 10000
+find "$SANDBOX/Work/mountproj" -exec touch -h -d '90 days ago' {} +
+blob "$SANDBOX/.cache/thumbnails/mounted/file" 10000
+printf '1 1 0:1 / %s rw - ext4 /dev/sda1 rw\n' "$SANDBOX/Work/mountproj/node_modules" >"$WORK/mountinfo"
+printf '2 1 0:1 / %s rw - ext4 /dev/sda1 rw\n' "$SANDBOX/.cache/thumbnails/mounted" >>"$WORK/mountinfo"
+
+# Podman local-ai protection test
+mkdir -p "$SANDBOX/.local/state/omarchy/agent-local/models"
+printf '{"image":"ghcr.io/custom/my-local-model@sha256:aaaa1111"}\n' >"$SANDBOX/.local/state/omarchy/agent-local/models/custom.json"
+stub podman <<'EOF'
+if [[ $1 == ps ]]; then
+  echo "usedimage111"
+elif [[ $1 == images ]]; then
+  cat <<'JSON'
+[
+  {"Id":"sha256:usedimage111","Names":["docker.io/library/alpine:latest"],"RepoDigests":[],"Repository":"docker.io/library/alpine","Size":5000000},
+  {"Id":"sha256:localai222","Names":["ghcr.io/omacom/omarchy-local-ai/llamacpp:latest"],"RepoDigests":["ghcr.io/omacom/omarchy-local-ai/llamacpp@sha256:beef"],"Repository":"ghcr.io/omacom/omarchy-local-ai/llamacpp","Size":2000000000},
+  {"Id":"sha256:customai333","Names":["ghcr.io/custom/my-local-model:latest"],"RepoDigests":["ghcr.io/custom/my-local-model@sha256:aaaa1111"],"Repository":"ghcr.io/custom/my-local-model","Size":1500000000},
+  {"Id":"sha256:staleimg444","Names":["docker.io/library/ubuntu:24.04"],"RepoDigests":[],"Repository":"docker.io/library/ubuntu","Size":80000000}
+]
+JSON
+else
+  echo "podman $*" >>"$OMS_TEST_CALLS"
+fi
+EOF
+
+OMS_TEST_MOUNTINFO="$WORK/mountinfo" \
+  OMS_TEST_PROJECT_PROC_PATHS="$SANDBOX/Work/busyproj" \
+  OMS_TEST_PROC_EXES="$SANDBOX/.local/share/claude/versions/1.0.0" \
+  OMS_PROJECT_DIRS="$SANDBOX/Work:$SANDBOX/Dropbox" \
+  GOFLAGS="-mod=readonly" \
+  oms clean --yes --all >/dev/null 2>&1
+
+check "podman-images prunes only unused non-local-AI images" called "podman rmi sha256:staleimg444"
+check "podman-images never runs podman image prune -af" not_called "podman image prune"
+check "npm/_npx survives cleanup" test -f "$SANDBOX/.npm/_npx/pkg/index.js"
+check "~/.cache/bun is cleaned" test ! -e "$SANDBOX/.cache/bun/install"
+check "deno/deps is cleaned" test ! -e "$SANDBOX/.cache/deno/deps/http"
+check "deno/location_data survives" test -f "$SANDBOX/.cache/deno/location_data/kv.sqlite"
+check "JetBrains log is cleaned" test ! -e "$SANDBOX/.cache/JetBrains/IntelliJIdea2026.1/log/idea.log"
+check "JetBrains LocalHistory survives" test -f "$SANDBOX/.cache/JetBrains/IntelliJIdea2026.1/LocalHistory/changes.storageData"
+check "retired jvm-tools leaves Coursier untouched" test -f "$SANDBOX/.cache/coursier/v1/scala.jar"
+check "kubectl exec-cred cache survives" test -f "$SANDBOX/.kube/cache/exec-cred/token"
+check "lutris installer cache is cleaned" test ! -e "$SANDBOX/.cache/lutris/installer/game.tar.gz"
+check "lutris login tokens survive" test -f "$SANDBOX/.cache/lutris/tokens/gog.token"
+check "wine .msi installers are cleaned" test ! -e "$SANDBOX/.cache/wine/gecko.msi"
+check "wine non-msi files survive" test -f "$SANDBOX/.cache/wine/notes.txt"
+check "flatpak keeps ms-playwright, shaders, and JetBrains LocalHistory" test -f "$SANDBOX/.var/app/org.example.Idle/cache/ms-playwright/chromium/bin" -a -f "$SANDBOX/.var/app/org.example.Idle/cache/mesa_shader_cache/s" -a -f "$SANDBOX/.var/app/org.example.Idle/cache/JetBrains/Idea/LocalHistory/h.dat"
+check "flatpak cleans JetBrains log inside cache" test ! -e "$SANDBOX/.var/app/org.example.Idle/cache/JetBrains/Idea/log/a.log"
+check "brave-origin cache is cleaned" test ! -e "$SANDBOX/.config/BraveSoftware/Brave-Origin/Default/GPUCache/data_0"
+check "ladybird cache is cleaned" test ! -e "$SANDBOX/.cache/Ladybird/Cache"
+check "extended browser AI model dirs are cleaned with --all" test ! -e "$SANDBOX/.config/google-chrome/OptGuideOnDeviceClassifierModel/m.bin" -a ! -e "$SANDBOX/.config/google-chrome/optimization_guide_model_store/m.bin"
+check "oh-my-zsh cache is cleaned except completions" test ! -e "$SANDBOX/.oh-my-zsh/cache/gitstatus" -a -f "$SANDBOX/.oh-my-zsh/cache/completions/_git"
+check "webkitgtk HTTP cache is cleaned while CacheStorage stays" test ! -e "$SANDBOX/.cache/webkitgtk/WebKitCache/d" -a -f "$SANDBOX/.cache/webkitgtk/CacheStorage/db"
+check "telegram media cache is cleaned" test ! -e "$SANDBOX/.local/share/TelegramDesktop/tdata/user_data/cache/c"
+check "thunderbird cache2 is cleaned" test ! -e "$SANDBOX/.cache/thunderbird/prof1.default/cache2/entries"
+check "obsolete VS Code extension is removed and active extension stays" test ! -e "$SANDBOX/.vscode/extensions/old.ext-1.0.0" -a -f "$SANDBOX/.vscode/extensions/keep.ext-2.0.0/index.js"
+check "cloud sync project is skipped" test -d "$SANDBOX/Dropbox/proj/node_modules"
+check "project in use by a process is skipped" test -d "$SANDBOX/Work/busyproj/node_modules"
+check "project with nested mount is skipped" test -d "$SANDBOX/Work/mountproj/node_modules"
+check "cache folder with nested mount is skipped" test -f "$SANDBOX/.cache/thumbnails/mounted/file"
+check "running old AI CLI version in PROC_EXES is preserved" test -f "$SANDBOX/.local/share/claude/versions/1.0.0"
+
+# uv absent fallback safety
+mkdir -p "$WORK/nouv"
+ln -s /usr/bin/* "$WORK/nouv/" 2>/dev/null || true
+rm -f "$WORK/nouv/uv"
+blob "$SANDBOX/.cache/uv/wheels/keep.whl" 10000
+env HOME="$SANDBOX" PATH="$WORK/nouv" XDG_CACHE_HOME="$SANDBOX/.cache" XDG_DATA_HOME="$SANDBOX/.local/share" \
+  XDG_CONFIG_HOME="$SANDBOX/.config" XDG_STATE_HOME="$SANDBOX/.local/state" \
+  OMS_TEST=1 OMS_TEST_CALLS="$CALLS" "$OMS" clean --yes --only uv >/dev/null 2>&1
+check "uv cache is never deleted directly when uv is absent" test -f "$SANDBOX/.cache/uv/wheels/keep.whl"
+
+# Browser prewarm awareness
+seed
+blob "$SANDBOX/.config/google-chrome/Default/GPUCache/data_0" 100000
+ln -s "$(hostname)-$$" "$SANDBOX/.config/google-chrome/SingletonLock"
+stub omarchy-cmd-default-browser <<'EOF'
+echo "google-chrome.desktop"
+EOF
+stub systemctl <<'EOF'
+if [[ $1 == --user && $2 == is-active ]]; then
+  exit 0
+fi
+if [[ $1 == --user && $2 == stop ]]; then
+  rm -f "$HOME/.config/google-chrome/SingletonLock"
+fi
+echo "systemctl $*" >>"$OMS_TEST_CALLS"
+EOF
+stub omarchy-runs-browser <<'EOF'
+exit "${FAKE_BROWSER_OPEN:-1}"
+EOF
+json=$(OMS_TEST_PREWARM_PID="$$" oms scan --json)
+check "prewarm-only default browser scans as ready" jq -e '.targets[] | select(.id == "chrome") | .status == "ready"' <<<"$json"
+check "prewarm-only note explains pause" jq -e '.targets[] | select(.id == "chrome") | .note | contains("prewarm")' <<<"$json"
+json_open=$(FAKE_BROWSER_OPEN=0 OMS_TEST_PREWARM_PID="$$" oms scan --json)
+check "default browser with open windows stays busy" jq -e '.targets[] | select(.id == "chrome") | .status == "busy"' <<<"$json_open"
+OMS_TEST_PREWARM_PID="$$" oms clean --yes --only chrome >/dev/null 2>&1
+check "prewarm is stopped and restarted around cleaning" bash -c 'grep -qxF "systemctl --user stop omarchy-browser-prewarm.service" "$1" && grep -qxF "systemctl --user start omarchy-browser-prewarm.service" "$1"' _ "$CALLS"
+check "prewarmed chrome cache is cleaned" test ! -e "$SANDBOX/.config/google-chrome/Default/GPUCache/data_0"
+rm -f "$STUBS/omarchy-cmd-default-browser" "$STUBS/systemctl" "$STUBS/omarchy-runs-browser" "$STUBS/podman"
+
+# Post-update hook waits for omarchy-update.lock
+mkdir -p "$WORK/lockdir" "$WORK/hookbin2"
+chmod 700 "$WORK/lockdir"
+: >"$CALLS"
+printf '#!/usr/bin/env bash\necho "hook-ran" >>"$OMS_TEST_CALLS"\necho "{\\"safeBytes\\": 6000000000}"\n' >"$WORK/hookbin2/oms"
+printf '#!/usr/bin/env bash\necho "notify $*" >>"$OMS_TEST_CALLS"\n' >"$WORK/hookbin2/omarchy-notification-send"
+chmod +x "$WORK/hookbin2/oms" "$WORK/hookbin2/omarchy-notification-send"
+exec {lockfd}<>"$WORK/lockdir/omarchy-update.lock"
+flock -x "$lockfd"
+env PATH="$WORK/hookbin2:$PATH" XDG_RUNTIME_DIR="$WORK/lockdir" OMARCHY_UPDATE_LOCK_FD="$lockfd" OMS_TEST_CALLS="$CALLS" OMS_NOTIFY_GB=5 bash "$ROOT/hooks/post-update"
+sleep 0.3
+check "post-update hook waits while update lock is held" not_called "hook-ran"
+flock -u "$lockfd"
+exec {lockfd}>&-
+hook_waited=0
+for i in {1..50}; do
+  if grep -q '^notify ' "$CALLS"; then
+    hook_waited=1
+    break
+  fi
+  sleep 0.1
+done
+check "post-update hook runs after update lock is released" test "$hook_waited" -eq 1
+
+# Path-accuracy audit & usability features
+seed
+blob "$SANDBOX/.cache/ms-playwright/mcp-chrome/Default/Cache/data_0" 10000
+blob "$SANDBOX/.cache/ms-playwright/mcp-chrome/Default/Cookies" 10
+blob "$SANDBOX/.cache/ms-playwright/chromium-1234/chrome" 10000
+blob "$SANDBOX/.cache/mozilla/firefox/prof/cache2/c" 10000
+blob "$SANDBOX/.cache/mozilla/other/keep" 10
+blob "$SANDBOX/.gem/specs/rubygems.org%443/specs.4.8" 10000
+blob "$SANDBOX/.hex/cache/hex/pkg.tar" 10000
+
+check "oms scan --ids prints target IDs" grep -q '^firefox[[:space:]]' <<<"$(oms scan --ids)"
+check "oms hook install installs post-update hook" bash -c 'source <(printf "export HOME=%q XDG_CONFIG_HOME=%q XDG_DATA_HOME=%q XDG_CACHE_HOME=%q XDG_STATE_HOME=%q\n" "$1" "$1/.config" "$1/.local/share" "$1/.cache" "$1/.local/state"); "$2" hook install >/dev/null && test -f "$1/.config/omarchy/hooks/post-update.d/omasweep"' _ "$SANDBOX" "$OMS"
+check "oms hook status reports installed" grep -q 'Installed:' <<<"$(oms hook status)"
+check "oms hook remove removes post-update hook" bash -c 'source <(printf "export HOME=%q XDG_CONFIG_HOME=%q XDG_DATA_HOME=%q XDG_CACHE_HOME=%q XDG_STATE_HOME=%q\n" "$1" "$1/.config" "$1/.local/share" "$1/.cache" "$1/.local/state"); "$2" hook remove >/dev/null && test ! -e "$1/.config/omarchy/hooks/post-update.d/omasweep"' _ "$SANDBOX" "$OMS"
+
+mkdir -p "$SANDBOX/.vscode/extensions/old.ext-1.0.0"
+printf '{"old.ext-1.0.0":true}\n' >"$SANDBOX/.vscode/extensions/.obsolete"
+blob "$SANDBOX/.vscode/extensions/old.ext-1.0.0/index.js" 10000
+check "busy target with 0 bytes displays - instead of 0 B" grep -qE 'Old editor extensions[[:space:]]+-[[:space:]]+close VS Code' <<<"$(FAKE_RUNNING=code oms scan)"
+
+oms clean --yes --all >/dev/null 2>&1
+check "Playwright MCP Default Cache is cleaned" test ! -e "$SANDBOX/.cache/ms-playwright/mcp-chrome/Default/Cache/data_0"
+check "Playwright MCP Cookies survive --all" test -f "$SANDBOX/.cache/ms-playwright/mcp-chrome/Default/Cookies"
+check "Playwright browser binary folder is cleaned with --all" test ! -e "$SANDBOX/.cache/ms-playwright/chromium-1234/chrome"
+check "Firefox cache under mozilla/firefox is cleaned" test ! -e "$SANDBOX/.cache/mozilla/firefox/prof"
+check "other folders under ~/.cache/mozilla survive" test -f "$SANDBOX/.cache/mozilla/other/keep"
+check "RubyGems specs cache is cleaned" test ! -e "$SANDBOX/.gem/specs/rubygems.org%443"
+check "Hex cache is cleaned" test ! -e "$SANDBOX/.hex/cache/hex"
 
 printf '\nUpdate floor\n'
 seed

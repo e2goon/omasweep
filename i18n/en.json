@@ -1,0 +1,26 @@
+{
+  "title": "omasweep",
+  "status.scanning": "Scanning...",
+  "status.failed": "Scan failed",
+  "status.tidy": "Already tidy",
+  "status.safeItems": {
+    "one": "%1 safe item",
+    "other": "%1 safe items"
+  },
+  "refresh.tooltip": "Scan again",
+  "hero.summary": "%1 free",
+  "hero.safePrefix": "safe to sweep",
+  "hero.measuring": "measuring caches, packages, and containers",
+  "lowSpace": "Only %1 free on /, omarchy update needs %2",
+  "tooltip.safe": "%1 safe to sweep",
+  "section.topItems": "TOP ITEMS",
+  "busy.skipped": {
+    "one": "%1 more skipped while its app is open",
+    "other": "%1 more skipped while their app is open"
+  },
+  "action.sweep": "Sweep",
+  "action.preview": "Preview",
+  "footer.hint": "Opens a terminal where you pick and confirm every item.",
+  "footer.legend": "●  preselected     ○  opt-in     󰒃  asks for sudo",
+  "size.unknown": "unknown"
+}

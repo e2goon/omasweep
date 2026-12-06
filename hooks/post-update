@@ -16,9 +16,17 @@ threshold_gb=${OMS_NOTIFY_GB:-5}
 command -v oms >/dev/null 2>&1 || exit 0
 command -v jq >/dev/null 2>&1 || exit 0
 
-# Detached, so the update finishes without waiting for the scan.
+# Detached, so the update finishes without waiting for the scan, then waits
+# for omarchy update (including mise and AUR steps) to release its lock.
 # shellcheck disable=SC2016 # expanded by the detached shell
 setsid bash -c '
+  if [[ ${OMARCHY_UPDATE_LOCK_FD:-} =~ ^[0-9]+$ ]]; then
+    eval "exec ${OMARCHY_UPDATE_LOCK_FD}>&-" 2>/dev/null || true
+  fi
+  lock_path="${XDG_RUNTIME_DIR:-/tmp/omarchy-$EUID}/omarchy-update.lock"
+  if [[ -f $lock_path ]] && command -v flock >/dev/null 2>&1; then
+    flock -s -w 1800 "$lock_path" true 2>/dev/null || true
+  fi
   threshold=$(( $1 * 1073741824 ))
   safe=$(nice -n 19 ionice -c 3 oms scan --json 2>/dev/null | jq -r ".safeBytes // 0") || exit 0
   [[ $safe =~ ^[0-9]+$ ]] && (( safe >= threshold )) || exit 0

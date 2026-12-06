@@ -70,13 +70,114 @@ path_protected() {
 }
 
 path_safe() {
-  local path=$1
+  local path=$1 norm
   [[ $path == /* ]] || return 1
-  [[ $path != *"/../"* && $path != *"/.." ]] || return 1
-  case ${path%/} in
-    "" | "$HOME" | /home | /root | /usr | /etc | /var | /boot | /opt) return 1 ;;
+  [[ ! $path =~ [[:cntrl:]] ]] || return 1
+  case "$path/" in
+    */./* | */../* | *//*) return 1 ;;
+  esac
+  norm=${path%/}
+  case $norm in
+    "" | "$HOME" | /home | /root | /usr | /etc | /var | /boot | /opt | \
+    "$CACHE" | "$DATA" | "$CONFIG" | "$STATE" | \
+    "$HOME/.local" | "$HOME/.var" | "$HOME/.var/app" | \
+    "$HOME/.ssh" | "$HOME/.gnupg" | "$HOME/.aws" | \
+    "$HOME/.claude" | "$HOME/.codex" | "$HOME/.gemini" | "$HOME/.pi" | "$HOME/.openclaw" | \
+    "$DATA/Trash" | "$DATA/omarchy/agent-local" | "$STATE/omarchy/agent-local" | \
+    "$DATA/hex" | "$DATA/herdr-app")
+      return 1
+      ;;
+  esac
+  case $norm in
+    "$DATA/omarchy/agent-local/"* | "$STATE/omarchy/agent-local/"* | \
+    "$DATA/hex/"* | "$HOME/.ssh/"* | "$HOME/.gnupg/"* | "$HOME/.aws/"*)
+      return 1
+      ;;
   esac
   [[ $path == "$HOME"/* ]]
+}
+
+valid_tool_home() {
+  local env_val=$1 fallback=$2 marker ok=0
+  shift 2
+  [[ -n $env_val ]] || {
+    printf '%s' "$fallback"
+    return 0
+  }
+  env_val=${env_val%/}
+  if path_safe "$env_val" && [[ -d $env_val && ! -L $env_val ]]; then
+    if (($# == 0)); then
+      ok=1
+    else
+      for marker in "$@"; do
+        if [[ -e "$env_val/$marker" && ! -L "$env_val/$marker" ]]; then
+          ok=1
+          break
+        fi
+      done
+    fi
+  fi
+  if ((ok)); then
+    printf '%s' "$env_val"
+  else
+    printf '%s' "$fallback"
+  fi
+}
+
+MOUNT_POINTS=()
+MOUNTS_LOADED=0
+
+load_mounts() {
+  ((MOUNTS_LOADED)) && return 0
+  MOUNTS_LOADED=1
+  MOUNT_POINTS=()
+  local mountinfo=${OMS_TEST_MOUNTINFO:-/proc/self/mountinfo}
+  [[ -r $mountinfo ]] || return 0
+  local line mp
+  while IFS= read -r line; do
+    # Column 5 of mountinfo is the mount point (octal-escaped spaces/tabs/newlines/backslashes).
+    mp=$(awk '{ print $5 }' <<<"$line")
+    [[ -n $mp ]] || continue
+    mp=${mp//\\040/ }
+    mp=${mp//\\011/$'\t'}
+    mp=${mp//\\012/$'\n'}
+    mp=${mp//\\134/\\}
+    MOUNT_POINTS+=("${mp%/}")
+  done <"$mountinfo"
+  return 0
+}
+
+has_nested_mount() {
+  local dir=$1 real mp
+  [[ -e $dir ]] || return 1
+  load_mounts
+  ((${#MOUNT_POINTS[@]})) || return 1
+  real=$(readlink -f -- "$dir" 2>/dev/null) || return 1
+  real=${real%/}
+  [[ -n $real ]] || return 1
+  for mp in "${MOUNT_POINTS[@]}"; do
+    [[ -n $mp && $mp != / ]] || continue
+    if [[ $mp == "$real" || $mp == "$real"/* ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+is_cloud_sync_dir() {
+  local path=${1%/} rel root
+  [[ $path == "$HOME"/* ]] || return 1
+  rel=${path#"$HOME"/}
+  root=${rel%%/*}
+  case $root in
+    Dropbox | "Dropbox ("*")" | OneDrive | OneDrive* | \
+      "Google Drive" | "Google Drive"* | "My Drive" | \
+      Box | "Box Sync" | MEGA | MEGAsync | Nextcloud | \
+      Nutstore | "Nutstore Files" | pCloudDrive)
+      return 0
+      ;;
+  esac
+  return 1
 }
 
 size_of() {
@@ -189,6 +290,10 @@ clear_contents() {
     oplog "SKIPPED protected $dir"
     return 0
   fi
+  if has_nested_mount "$dir"; then
+    oplog "SKIPPED mount point $dir"
+    return 0
+  fi
   if [[ $DRY_RUN == 1 ]]; then
     DRY_ACTIONS+=("empty ${dir/#$HOME/\~}")
     return 0
@@ -214,6 +319,10 @@ remove_path() {
   }
   if path_protected "$path"; then
     oplog "SKIPPED protected $path"
+    return 0
+  fi
+  if has_nested_mount "$path"; then
+    oplog "SKIPPED mount point $path"
     return 0
   fi
   debug "remove: $path"

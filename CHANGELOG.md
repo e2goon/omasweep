@@ -2,6 +2,48 @@
 
 **English** · [한국어](#한국어)
 
+## 0.3.0
+
+Made for Omarchy 4.6 and synced with Mole's Linux safety rules. Update with
+`omarchy plugin update io.github.e2goon.omasweep`.
+
+### Omarchy 4.6 compatibility
+
+- **Local AI runtimes stay intact.** `podman-images` now prunes only unused images that are not
+  used by `omarchy-local-ai` (`ghcr.io/omacom/omarchy-local-ai/*` or models recorded under
+  `~/.local/state/omarchy/agent-local/`).
+- **Default browser prewarm handling.** When `omarchy-browser-prewarm.service` keeps the default
+  Chromium browser alive in the background with no windows open, `oms` pauses the prewarm service
+  while cleaning that browser's cache and starts it again afterwards.
+- **Transparent bar and popup contrast.** `BarWidget.qml` now uses `Commons.Color.popups` colors
+  inside the popup card, sets `textFormat: Text.PlainText` on all text elements, and follows live
+  Omarchy language changes via `i18n/en.json` and `i18n/ko.json`.
+- **Post-update hook waits for the update lock.** In Omarchy 4.6, `omarchy-hook post-update` runs
+  before `mise up` and AUR builds; the hook now waits for `omarchy-update.lock` before scanning.
+- **New browsers and apps.** Added `brave-origin` and `ladybird`, extended `browser-ai-models`
+  (`OptGuideOnDeviceClassifierModel`, `optimization_guide_model_store`), updated `qt-caches` for
+  Omarchy 4.6 Qt apps (`folio`, `omaview`, `plain`, `fantasi`, `flowtunes`, `signed`), added
+  `antigravity-updater` and `t3code-updater` to `tool-caches`, and noted the 4 GiB shader cache cap
+  in `gpu-shaders`.
+
+### Safer boundaries and new targets
+
+- **Kept safe:** `npm/_npx`, Coursier JDK/sbt stores (`jvm-tools` retired), Deno `location_data` and
+  runtimes, `kubectl` credential plugin caches, JetBrains `LocalHistory` (only `log/` is swept),
+  Lutris login tokens (`lutris/installer` and `lutris/shaders` only), Wine non-`.msi` files,
+  Flatpak Playwright/GPU/AI caches, active AI CLI executables, and projects in active processes,
+  cloud sync folders, or nested mount points.
+- **Tool validation:** Validates `CARGO_HOME`, `RUSTUP_HOME`, `COREPACK_HOME`, and `MISE_CACHE_DIR`
+  before use; unsets `GOFLAGS` and scales `go clean` timeout; skips `uv` cleanup when `uv` is absent.
+- **New targets and fixes:** Added `~/.cache/bun` to `bun`, `editor-extensions` (`.obsolete`),
+  `oh-my-zsh` (keeps `completions/`), `webkitgtk`, `telegram`, `thunderbird`, plus `Turbo`, `Parcel`,
+  `Expo`, `rbenv`, `sccache`, `Terraform`, `Dart`, `Docker Buildx`, `Bazel`, and Playwright MCP
+  cache leaves under `tool-caches`.
+- **Usability and speed:** Batched `/proc/*/fd` lookup in `projects.sh` cuts scan time; `oms scan --ids`
+  prints IDs cleanly; `oms hook install|remove|status` manages the post-update hook; wide terminals
+  show `[id]` inline; busy 0 B rows show `-`; `gum choose` height fits the terminal; right-clicking the
+  bar icon triggers a rescan.
+
 ## 0.2.0
 
 Made for Omarchy 4.5. Update with `omarchy plugin update io.github.e2goon.omasweep`.
@@ -61,6 +103,45 @@ Made for Omarchy 4.5. Update with `omarchy plugin update io.github.e2goon.omaswe
   pacman cache. omasweep still removes cached copies of packages you uninstalled.
 
 ## 한국어
+
+## 0.3.0
+
+Omarchy 4.6과 Mole Linux 안전 규칙에 맞춘 버전입니다. `omarchy plugin update io.github.e2goon.omasweep`로
+업데이트하세요.
+
+### Omarchy 4.6 대응
+
+- **로컬 AI 런타임 이미지 보호.** `podman-images`는 `omarchy-local-ai`가 사용하는 이미지
+  (`ghcr.io/omacom/omarchy-local-ai/*` 및 `~/.local/state/omarchy/agent-local/`에 기록된 이미지)를
+  제외하고 사용하지 않는 Podman 이미지만 정리합니다.
+- **브라우저 프리워밍 대응.** `omarchy-browser-prewarm.service`가 창 없이 기본 Chromium 계열 브라우저를
+  백그라운드에 띄워 둔 상태라면, 열린 창이 없을 때만 프리워밍을 잠시 멈추고 캐시를 비운 뒤 다시 켭니다.
+- **투명 바 대비 색상, 보안 및 다국어 지원.** `BarWidget.qml` 팝업 내부에 `Commons.Color.popups` 색상을
+  적용하고, 모든 `Text`에 `textFormat: Text.PlainText`를 지정했으며, `i18n/en.json`과 `i18n/ko.json`으로
+  Omarchy 언어 전환을 실시간 반영합니다.
+- **post-update 훅 타이밍 조정.** Omarchy 4.6에서 `omarchy-hook post-update`가 `mise up`과 AUR 빌드보다
+  앞서 실행되므로, 훅이 `omarchy-update.lock` 해제를 기다린 뒤 스캔하도록 바꿨습니다.
+- **신규 브라우저와 앱 반영.** `brave-origin`, `ladybird`를 추가했고, `browser-ai-models` 범위를 넓혔으며,
+  `qt-caches`에 Omarchy 4.6 Qt 앱(`folio`, `omaview`, `plain`, `fantasi`, `flowtunes`, `signed`)을
+  반영했습니다. `tool-caches`에 `antigravity-updater`, `t3code-updater`를 추가하고 `gpu-shaders` 안내에
+  4 GiB 상한을 표시했습니다.
+
+### 안전성 보강 및 신규 대상
+
+- **보호 강화:** `npm/_npx`, Coursier JDK/sbt 저장소(`jvm-tools` 은퇴), Deno `location_data`와 런타임,
+  `kubectl` 자격 증명 플러그인 캐시, JetBrains `LocalHistory`(`log/`만 정리), Lutris 로그인 토큰
+  (`lutris/installer`와 `lutris/shaders`만 정리), Wine `.msi` 외 파일, Flatpak 내부 Playwright/GPU/AI
+  캐시, 실행 중인 AI CLI 바이너리, 실행 중 프로세스/클라우드 동기화 폴더/마운트 지점이 포함된 프로젝트를
+  보호합니다.
+- **도구 검증:** `CARGO_HOME`, `RUSTUP_HOME`, `COREPACK_HOME`, `MISE_CACHE_DIR`을 검증하고, `go clean` 시
+  `GOFLAGS`를 해제하며 용량에 따라 타임아웃을 조정합니다. `uv`가 없으면 직접 삭제하지 않고 건너뜁니다.
+- **추가된 정리 대상:** `bun`에 `~/.cache/bun`을 추가하고, `editor-extensions`(`.obsolete`), `oh-my-zsh`
+  (`completions/` 보존), `webkitgtk`, `telegram`, `thunderbird`와 `tool-caches` 하위 항목(`Turbo`, `Parcel`,
+  `Expo`, `rbenv`, `sccache`, `Terraform`, `Dart`, `Docker Buildx`, `Bazel`, Playwright MCP 프로필 캐시)을
+  추가했습니다.
+- **사용성과 속도 개선:** `projects.sh`의 `/proc/*/fd` 조회를 일괄 처리해 스캔 속도를 개선했고,
+  `oms scan --ids`, `oms hook install|remove|status`, 넓은 화면 `[id]` 표시, 실행 중 미측정 항목 `-` 표시,
+  `gum choose` 화면 높이 제한, 바 아이콘 우클릭 재스캔을 추가했습니다.
 
 ## 0.2.0
 

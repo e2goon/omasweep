@@ -9,7 +9,7 @@
 결과물까지 60개가 넘는 대상을 다루며, 내 PC에 실제로 있는 것만 보여 줍니다.
 
 <p align="center">
-  <img src="docs/images/scan.png" alt="Ghostty에서 실행한 oms scan. 안전 항목, 검토 항목, 앱이 열려 있어 건너뛴 캐시가 나뉘어 보입니다" width="720">
+  <img src="preview.png" alt="Omarchy 터미널에서 실행한 oms scan. 안전 항목, 검토 항목, 앱이 열려 있어 건너뛴 캐시가 나뉘어 보입니다" width="720">
 </p>
 
 ## 특징
@@ -76,11 +76,13 @@ omarchy plugin remove io.github.e2goon.omasweep
 ```bash
 oms                         # 스캔, 선택, 확인, 정리
 oms scan                    # 정리할 수 있는 양만 보여 주고 아무것도 바꾸지 않음
+oms scan --ids              # 대상 ID, 크기, 등급, 상태 목록 출력
 oms clean --dry-run         # 아무것도 지우지 않고 정리 과정을 미리 보기
 oms clean --yes             # 묻지 않고 안전 항목을 모두 정리
 oms clean --only mise,docker-build
 oms clean --all --skip trash
 oms whitelist               # 경로나 대상 전체를 보호
+oms hook install            # 업데이트 후 알림 훅 설치
 oms log                     # 지운 것, 건너뛴 것, 실패한 것
 ```
 
@@ -113,11 +115,13 @@ oms log                     # 지운 것, 건너뛴 것, 실패한 것
   prefix, Steam `compatdata`, Docker 볼륨과 컨테이너, 프로젝트 소스, Maven 저장소(직접 빌드한 결과물이
   있을 수 있음), NuGet 패키지, Ollama 모델(`ollama rm`을 쓰세요).
 - Omarchy에서 추가로 건드리지 않는 것: 브라우저 Service Worker 저장소(Omarchy 웹앱이 Chromium 프로필을
-  같이 씀), AI 에이전트 세션과 worktree(`~/.claude`, `~/.codex`, opencode 데이터. `omarchy.agents`
-  위젯이 읽음), Superwhisper 녹음과 모델, 클라우드 CLI 자격 증명(`~/.aws`), `~/Work/tries` 실험 폴더
-  통째, AppImage, Omarchy 자체 상태, 스냅샷.
-- 고아 패키지는 `omarchy update`가 업데이트할 때마다 지우므로 맡겨 둡니다. 예전 `orphans` ID는
-  `--only`와 `--skip`에서 계속 받아들이며, 안내만 하고 무시합니다.
+  같이 씀), AI 에이전트 세션과 worktree(`~/.claude`, `~/.codex`, `~/.gemini`, `~/.pi`, `~/.openclaw`,
+  opencode 데이터), `omarchy-local-ai` Podman 이미지와 모델 저장소(`~/.local/share/omarchy/agent-local`),
+  Hex 받아쓰기 모델(`~/.local/share/hex`), Herdr 앱 상태(`~/.local/share/herdr-app`), Superwhisper 녹음과
+  모델, 클라우드 CLI 자격 증명(`~/.aws`, `kubectl` 자격 증명 캐시), `~/Work/tries` 실험 폴더 통째,
+  AppImage, Omarchy 자체 상태, 바인드 마운트, 클라우드 동기화 폴더, 스냅샷.
+- 고아 패키지는 `omarchy update`가 업데이트할 때마다 지우므로 맡겨 둡니다. 은퇴한 ID(`orphans`,
+  `jvm-tools`)는 `--only`와 `--skip`에서 계속 받아들이며, 안내만 하고 무시합니다.
 - 도구에 자체 정리 명령이 있으면 그 데이터를 직접 지우지 않고 그 명령을 호출합니다.
 - 실행 중인 앱의 캐시는 건너뜁니다. Chromium 계열 브라우저와 Electron 앱은 프로필의 `SingletonLock`,
   Firefox 계열 브라우저는 프로필의 `lock`, Flatpak 앱은 `flatpak ps`, 나머지는 프로세스 이름으로
@@ -145,7 +149,7 @@ oms log                     # 지운 것, 건너뛴 것, 실패한 것
 | --- | --- | --- | --- |
 | `docker-build` | Docker 빌드 캐시 | safe | `docker builder prune -af` |
 | `docker-images` | 컨테이너가 쓰지 않는 모든 이미지(일부러 받아 둔 것 포함) | review | `docker image prune -af` |
-| `podman-images` | Podman의 같은 항목 | review | `podman image prune -af` |
+| `podman-images` | 사용하지 않는 Podman 이미지(Omarchy 로컬 AI 런타임은 보존) | review | 비AI 이미지에 `podman rmi` |
 
 Omarchy 4.5는 사용자를 `docker` 그룹에 넣지 않아 Docker를 `sudo`로 씁니다. 그 순간 sudo에 비밀번호가
 필요 없으면 `sudo -n docker`로 크기를 재고 정리합니다. 그렇지 않으면 Docker에 저장된 데이터가 있을 때만
@@ -166,33 +170,36 @@ Docker 항목이 크기 미상으로 보이고, sudo를 요구하며, 직접 골
 | `go-build` | Go 빌드 캐시 | safe | `go clean -cache` |
 | `cargo`, `rustup` | crate 압축 파일과 rustup 다운로드(소스와 툴체인은 남김) | safe | 폴더 비우기 |
 | `gradle` | Gradle 빌드 캐시와 데몬 로그(받아 둔 의존성은 남김) | safe | 폴더 비우기 |
-| `composer`, `ruby`, `dotnet`, `beam`, `jvm-tools`, `zig`, `ccache`, `opam`, `android` | Composer, RubyGems와 Bundler, NuGet HTTP, Hex와 rebar3, Coursier, Zig, ccache, opam, Android 빌드 캐시 | safe | 캐시 폴더 비우기 |
-| `tool-caches` | node-gyp, Electron, TypeScript, Vite, webpack, ESLint, Prettier, Ruff, mypy, pre-commit, Prisma, pyenv 다운로드 | safe | 캐시 폴더 비우기 |
+| `composer`, `ruby`, `dotnet`, `beam`, `zig`, `ccache`, `opam`, `android` | Composer, RubyGems와 Bundler, NuGet HTTP, Hex와 rebar3, Zig, ccache, opam, Android 빌드 캐시 | safe | 캐시 폴더 비우기 |
+| `tool-caches` | node-gyp, Electron, TypeScript, Vite, webpack, ESLint, Prettier, Turbo, Parcel, Expo, Ruff, mypy, pre-commit, Prisma, pyenv, rbenv, sccache, Terraform, micromamba, Dart, Docker Buildx, Bazel, Playwright MCP, 앱 업데이터 | safe | 캐시 폴더 비우기 |
 | `gh` | GitHub CLI API 캐시 | safe | `gh config clear-cache` |
-| `cloud-cli` | kubectl discovery 캐시, gcloud와 Azure CLI 로그(자격 증명과 설정은 남김) | safe | 폴더 비우기 |
+| `cloud-cli` | kubectl discovery/http 캐시, gcloud와 Azure CLI 로그(자격 증명과 인증 캐시는 남김) | safe | 폴더 비우기 |
+| `jetbrains` | JetBrains IDE와 Android Studio 로그(Local History와 인덱스는 남김) | safe | `log/` 폴더 비우기 |
+| `editor-extensions` | VS Code, VSCodium, Cursor의 `.obsolete` 확장 | safe | 표시된 폴더 삭제 |
+| `oh-my-zsh` | Oh My Zsh 캐시(`completions/`는 남김) | safe | 나머지 캐시 비우기 |
 | `go-mod` | Go 모듈 캐시 | review | `go clean -modcache` |
 | `test-browsers` | Playwright, Puppeteer, Cypress 브라우저 | review | 캐시 폴더 비우기 |
-| `jetbrains` | JetBrains IDE 캐시와 인덱스 | review | `~/.cache/JetBrains` 비우기 |
 
 ### 브라우저
 
 | ID | 대상 | 등급 | 방법 |
 | --- | --- | --- | --- |
-| `chromium`, `chrome`, `edge`, `brave`, `vivaldi`, `opera` | `~/.cache/<브라우저>`와 프로필 안의 코드, GPU, 셰이더 캐시 | safe | 캐시 폴더 비우기 |
-| `firefox`, `zen`, `librewolf` | `~/.cache/<브라우저>` | safe | 캐시 폴더 비우기 |
-| `browser-ai-models` | Chrome, Edge, Chromium, Brave 프로필의 온디바이스 AI 모델(`OptGuideOnDeviceModel`), 수 GB가 되기도 함 | review | 모델 폴더 비우기 |
+| `chromium`, `chrome`, `edge`, `brave`, `brave-origin`, `vivaldi`, `opera` | `~/.cache/<브라우저>`와 프로필 안의 코드, GPU, 셰이더 캐시(창이 없으면 `omarchy-browser-prewarm`을 잠시 멈추고 정리) | safe | 캐시 폴더 비우기 |
+| `firefox`, `zen`, `librewolf`, `ladybird` | `~/.cache/<브라우저>` | safe | 캐시 폴더 비우기 |
+| `browser-ai-models` | Chromium 계열 프로필의 온디바이스 AI 모델(수 GB가 되기도 함) | review | 모델 폴더 비우기 |
 
 ### 앱
 
 | ID | 대상 | 등급 | 방법 |
 | --- | --- | --- | --- |
 | `app-caches` | `~/.config`에서 찾은 모든 Electron, Chromium 기반 앱(VS Code, Obsidian, Discord, Slack, Signal 등)의 캐시 폴더 | safe | `Cache`, `Code Cache`, `GPUCache`, `Dawn*Cache`, `CachedData`, `Crashpad` 비우기 |
-| `flatpak-caches` | `~/.var/app/*/cache` | safe | 캐시 폴더 비우기 |
+| `flatpak-caches` | `~/.var/app/*/cache`(Playwright/Puppeteer, GPU 셰이더, AI 모델, JetBrains LocalHistory는 남김) | safe | 안전한 캐시만 비우기 |
+| `webkitgtk`, `telegram`, `thunderbird` | WebKitGTK HTTP/미디어 캐시, Telegram 미디어 캐시, Thunderbird `cache2` | safe | 캐시 폴더 비우기 |
 | `spotify` | Spotify 캐시(오프라인 저장한 곡 포함) | review | `~/.cache/spotify` 비우기 |
 | `kdenlive` | Kdenlive 프록시 클립과 미리 보기 | review | `~/.cache/kdenlive` 비우기 |
-| `qt-caches` | Qt Quick 앱의 컴파일된 QML과 셰이더 캐시(Omarchy의 omawrite, omacalc, hype, monologue, omacut 포함) | safe | `qmlcache`, `qtshadercache-*`, `qtpipelinecache-*` 비우기 |
+| `qt-caches` | Qt Quick 앱의 컴파일된 QML과 셰이더 캐시(Omarchy의 folio, omaview, plain, fantasi, flowtunes, signed, omawrite, omacalc, hype, monologue, omacut 포함) | safe | `qmlcache`, `qtshadercache-*`, `qtpipelinecache-*` 비우기 |
 | `zed` | Zed 임시 파일, 로그, npm 캐시(확장, 언어 서버, 설정은 남김) | safe | 폴더 비우기 |
-| `gpu-shaders` | Mesa, RADV, NVIDIA 셰이더 캐시 | review | 캐시 폴더 비우기 |
+| `gpu-shaders` | Mesa, RADV, NVIDIA, Lutris 셰이더 캐시(Omarchy 4.6에서 기본 상한 4 GiB) | review | 캐시 폴더 비우기 |
 
 ### 게임
 
@@ -200,7 +207,7 @@ Docker 항목이 크기 미상으로 보이고, sudo를 요구하며, 직접 골
 | --- | --- | --- | --- |
 | `steam-cache` | Steam 상점 페이지 캐시와 로그 | safe | 폴더 비우기 |
 | `steam-shaders` | Steam 셰이더 캐시 | review | `steamapps/shadercache` 비우기 |
-| `wine-caches` | winetricks 다운로드, Lutris와 Heroic 캐시 | review | 캐시 폴더 비우기 |
+| `wine-caches` | winetricks 다운로드, Wine `.msi` 설치 파일, Lutris 설치 캐시(토큰은 남김), Heroic 캐시 | review | 안전한 캐시만 비우기 |
 
 ### AI
 
@@ -215,7 +222,7 @@ Docker 항목이 크기 미상으로 보이고, sudo를 요구하며, 직접 골
 
 | ID | 대상 | 등급 | 방법 |
 | --- | --- | --- | --- |
-| `project-artifacts` | 30일간 손대지 않은 프로젝트의 `node_modules`, `.next`, `.nuxt`, `.output`, `.svelte-kit`, `.astro`, `.expo`, `.turbo`, `.parcel-cache`, `.angular`, `coverage`, Rust와 Maven `target`, Python `.venv`/`venv`, `.tox`, `.nox`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `.gradle`, `.cxx`, `.dart_tool`, Zig `.zig-cache`/`zig-out`, Composer `vendor` | review | 폴더 삭제 |
+| `project-artifacts` | 30일간 손대지 않은 프로젝트의 `node_modules`, `.next`, `.nuxt`, `.output`, `.svelte-kit`, `.astro`, `.expo`, `.turbo`, `.parcel-cache`, `.angular`, `coverage`, Rust와 Maven `target`, Python `.venv`/`venv`, `.tox`, `.nox`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `.gradle`, `.cxx`, `.dart_tool`, Zig `.zig-cache`/`zig-out`, Composer `vendor`, Elixir/OCaml `_build`, Haskell `.stack-work`, Terragrunt `.terragrunt-cache`, Swift `.build` | review | 폴더 삭제 |
 
 폴더 옆에 프로젝트 표식 파일(`package.json`, `Cargo.toml`, `pyvenv.cfg`, `composer.json` 등)이 있을 때만
 대상이 됩니다. 가장 바깥쪽 폴더만 고르고, `$HOME` 바로 아래 폴더는 무시합니다. `deploy` 폴더(Solana 키)가
@@ -237,11 +244,10 @@ list`를 확인해 보라고 알려 줍니다.
 **Sweep** 버튼이 달린 알림을 보냅니다. 훅이 직접 지우는 것은 없습니다.
 
 ```bash
-install -Dm644 ~/.config/omarchy/plugins/io.github.e2goon.omasweep/hooks/post-update \
-  ~/.config/omarchy/hooks/post-update.d/omasweep
+oms hook install
 ```
 
-끄려면 그 파일을 지우면 됩니다.
+끄려면 `oms hook remove`를 실행합니다(`oms hook status`로 상태를 확인합니다).
 
 ## 화이트리스트
 
