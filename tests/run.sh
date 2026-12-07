@@ -773,6 +773,144 @@ check "the hook notifies when more than the threshold can be swept" hook_notifie
 check "the hook offers a Sweep button that opens oms" grep -q -- "--action Sweep omarchy-launch-floating-terminal-with-presentation oms clean" "$CALLS"
 check "the hook stays quiet below the threshold" hook_quiet 1000
 
+printf '\nHook ownership\n'
+seed
+hook_dst="$SANDBOX/.config/omarchy/hooks/post-update.d/omasweep"
+hook_rejected() {
+  local action=$1 err=""
+  err=$(oms hook "$action" </dev/null 2>&1 >/dev/null) && return 1
+  grep -q 'not owned by omasweep' <<<"$err"
+}
+
+check "oms hook install succeeds on empty path" oms hook install
+check "installed hook is a regular file matching repo hook" test ! -L "$hook_dst" -a -f "$hook_dst" -a -r "$hook_dst"
+check "installed hook matches bundled post-update hook" cmp -s "$ROOT/hooks/post-update" "$hook_dst"
+check "oms hook status reports Installed on owned hook" grep -q 'Installed:' <<<"$(oms hook status)"
+
+check "oms hook install succeeds again over owned hook" oms hook install
+check "reinstalled hook still matches bundled post-update hook" cmp -s "$ROOT/hooks/post-update" "$hook_dst"
+
+cat >"$hook_dst" <<'EOF'
+#!/bin/bash
+
+# omasweep post-update hook for Omarchy.
+#
+# omarchy update runs `mise up` and pulls new packages every time, so caches and
+# old tool versions pile up. After an update this scans in the background and
+# sends a notification when more than OMS_NOTIFY_GB (default 5) can be swept
+# safely. It never deletes anything; the notification's Sweep button opens oms.
+#
+# Install:
+#   install -Dm644 ~/.config/omarchy/plugins/io.github.e2goon.omasweep/hooks/post-update \
+#     ~/.config/omarchy/hooks/post-update.d/omasweep
+
+threshold_gb=${OMS_NOTIFY_GB:-5}
+[[ $threshold_gb =~ ^[0-9]+$ ]] || exit 0
+command -v oms >/dev/null 2>&1 || exit 0
+command -v jq >/dev/null 2>&1 || exit 0
+
+# Detached, so the update finishes without waiting for the scan.
+# shellcheck disable=SC2016 # expanded by the detached shell
+setsid bash -c '
+  threshold=$(( $1 * 1073741824 ))
+  safe=$(nice -n 19 ionice -c 3 oms scan --json 2>/dev/null | jq -r ".safeBytes // 0") || exit 0
+  [[ $safe =~ ^[0-9]+$ ]] && (( safe >= threshold )) || exit 0
+  size=$(numfmt --to=iec --suffix=B "$safe")
+  if command -v omarchy-notification-send >/dev/null 2>&1; then
+    omarchy-notification-send --app-name omasweep -g 󰃢 "$size can be swept" "Caches and old versions piled up by the update" \
+      --action Sweep omarchy-launch-floating-terminal-with-presentation oms clean
+  else
+    notify-send -a omasweep "$size can be swept" "Run oms to pick and sweep"
+  fi
+' _ "$threshold_gb" >/dev/null 2>&1 </dev/null &
+disown 2>/dev/null || true
+exit 0
+EOF
+check "previous shipped v0.2.x hook fixture matches expected hash" test "$(sha256sum "$hook_dst" | cut -d' ' -f1)" = "7b7e06f178f5f56184171cc82f03f83ded92a88b61dd61c7f056acb20a0cce01"
+check "oms hook status reports Installed on previous shipped hook" grep -q 'Installed:' <<<"$(oms hook status)"
+check "oms hook install upgrades previous shipped omasweep hook" oms hook install
+check "upgraded hook matches bundled post-update hook" cmp -s "$ROOT/hooks/post-update" "$hook_dst"
+
+check "oms hook remove succeeds on owned hook" oms hook remove
+check "owned hook is removed cleanly" test ! -e "$hook_dst" -a ! -L "$hook_dst"
+check "oms hook status reports Not installed after removal" grep -q 'Not installed' <<<"$(oms hook status)"
+
+mkdir -p "$(dirname "$hook_dst")"
+cp "$ROOT/hooks/post-update" "$WORK/modified-hook"
+printf '# user customization\n' >>"$WORK/modified-hook"
+cp "$WORK/modified-hook" "$hook_dst"
+check "oms hook install rejects user-modified omasweep hook" hook_rejected install
+check "user-modified hook survives rejected install" cmp -s "$WORK/modified-hook" "$hook_dst"
+check "oms hook remove rejects user-modified omasweep hook" hook_rejected remove
+check "user-modified hook survives rejected remove" cmp -s "$WORK/modified-hook" "$hook_dst"
+hook_status_out=$(oms hook status)
+check "oms hook status warns on user-modified hook" grep -q "not owned by omasweep" <<<"$hook_status_out"
+check "oms hook status does not report Installed on user-modified hook" test -z "$(grep -F "Installed:" <<<"$hook_status_out")"
+rm -f "$hook_dst"
+
+printf '#!/bin/bash\necho foreign-hook\n' >"$WORK/foreign-hook"
+cp "$WORK/foreign-hook" "$hook_dst"
+check "oms hook install rejects unowned regular file" hook_rejected install
+check "unowned regular file content survives rejected install" cmp -s "$WORK/foreign-hook" "$hook_dst"
+check "oms hook remove rejects unowned regular file" hook_rejected remove
+check "unowned regular file content survives rejected remove" cmp -s "$WORK/foreign-hook" "$hook_dst"
+hook_status_out=$(oms hook status)
+check "oms hook status warns on unowned file" grep -q "not owned by omasweep" <<<"$hook_status_out"
+check "oms hook status does not report Installed on unowned file" test -z "$(grep -F "Installed:" <<<"$hook_status_out")"
+rm -f "$hook_dst"
+
+printf '#!/bin/bash\necho outside-hook\n' >"$WORK/outside-expected"
+cp "$WORK/outside-expected" "$OUTSIDE/custom-hook"
+ln -s "$OUTSIDE/custom-hook" "$hook_dst"
+check "oms hook install rejects symlink to external file" hook_rejected install
+check "symlink survives rejected install" test -L "$hook_dst"
+check "external target survives rejected install" cmp -s "$WORK/outside-expected" "$OUTSIDE/custom-hook"
+check "oms hook remove rejects symlink to external file" hook_rejected remove
+check "symlink survives rejected remove" test -L "$hook_dst"
+check "external target survives rejected remove" cmp -s "$WORK/outside-expected" "$OUTSIDE/custom-hook"
+rm -f "$hook_dst"
+
+ln -s "$ROOT/hooks/post-update" "$hook_dst"
+check "oms hook install rejects symlink to omasweep hook" hook_rejected install
+check "symlink to omasweep hook survives rejected install" test -L "$hook_dst"
+check "oms hook remove rejects symlink to omasweep hook" hook_rejected remove
+check "symlink to omasweep hook survives rejected remove" test -L "$hook_dst"
+rm -f "$hook_dst"
+
+ln -s "$OUTSIDE/does-not-exist" "$hook_dst"
+check "oms hook install rejects broken symlink" hook_rejected install
+check "broken symlink survives rejected install" test -L "$hook_dst"
+check "oms hook remove rejects broken symlink" hook_rejected remove
+check "broken symlink survives rejected remove" test -L "$hook_dst"
+check "oms hook status warns on broken symlink" grep -q "not owned by omasweep" <<<"$(oms hook status)"
+rm -f "$hook_dst"
+
+mkdir -p "$hook_dst"
+touch "$hook_dst/keep.txt"
+check "oms hook install rejects directory at hook path" hook_rejected install
+check "directory at hook path survives rejected install" test -f "$hook_dst/keep.txt"
+check "oms hook remove rejects directory at hook path" hook_rejected remove
+check "directory at hook path survives rejected remove" test -f "$hook_dst/keep.txt"
+rm -rf "$hook_dst"
+
+mkfifo "$hook_dst"
+check "oms hook install rejects FIFO at hook path" hook_rejected install
+check "FIFO at hook path survives rejected install" test -p "$hook_dst"
+check "oms hook remove rejects FIFO at hook path" hook_rejected remove
+check "FIFO at hook path survives rejected remove" test -p "$hook_dst"
+check "oms hook status warns on FIFO at hook path" grep -q "not owned by omasweep" <<<"$(oms hook status)"
+rm -f "$hook_dst"
+
+cp "$ROOT/hooks/post-update" "$hook_dst"
+chmod 000 "$hook_dst"
+check "oms hook install rejects unreadable file" hook_rejected install
+check "unreadable file survives rejected install" test -f "$hook_dst"
+check "oms hook remove rejects unreadable file" hook_rejected remove
+check "unreadable file survives rejected remove" test -f "$hook_dst"
+chmod 644 "$hook_dst"
+check "unreadable file contents are preserved" cmp -s "$ROOT/hooks/post-update" "$hook_dst"
+rm -f "$hook_dst"
+
 printf '\nDocker without the docker group\n'
 seed
 json=$(FAKE_DOCKER_GROUP=no oms scan --json)

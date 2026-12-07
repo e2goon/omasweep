@@ -628,27 +628,49 @@ cmd_link() {
   [[ :$PATH: == *":$bin:"* ]] || warn "$bin is not on your PATH"
 }
 
+hook_owned() {
+  local path=$1 sum=""
+  [[ ! -L $path && -f $path && -r $path ]] || return 1
+  cmp -s -- "$OMS_ROOT/hooks/post-update" "$path" 2>/dev/null && return 0
+  if have sha256sum; then
+    read -r sum _ < <(sha256sum -- "$path" 2>/dev/null) || return 1
+    case $sum in
+      # Previous shipped hooks/post-update (commit 4c08f78)
+      7b7e06f178f5f56184171cc82f03f83ded92a88b61dd61c7f056acb20a0cce01) return 0 ;;
+    esac
+  fi
+  return 1
+}
+
 cmd_hook() {
   local sub=${1:-status}
   local dst="$CONFIG/omarchy/hooks/post-update.d/omasweep"
+  local dst_display=${dst/#"$HOME"/\~}
   case $sub in
     install)
-      install -Dm644 "$OMS_ROOT/hooks/post-update" "$dst" || die "Could not install hook to $dst"
-      printf '  %s\n' "${C_GREEN}${GLYPH_OK}${C_RESET} Installed post-update hook -> ${dst/#$HOME/\~}"
+      if [[ -e $dst || -L $dst ]]; then
+        hook_owned "$dst" || die "Refusing to overwrite existing hook at $dst_display: not owned by omasweep"
+      fi
+      install -Dm644 "$OMS_ROOT/hooks/post-update" "$dst" || die "Could not install hook to $dst_display"
+      printf '  %s\n' "${C_GREEN}${GLYPH_OK}${C_RESET} Installed post-update hook -> $dst_display"
       ;;
     remove)
       if [[ -e $dst || -L $dst ]]; then
-        rm -f -- "$dst"
-        printf '  %s\n' "${C_GREEN}${GLYPH_OK}${C_RESET} Removed post-update hook (${dst/#$HOME/\~})"
+        hook_owned "$dst" || die "Refusing to remove existing hook at $dst_display: not owned by omasweep"
+        rm -f -- "$dst" || die "Could not remove hook at $dst_display"
+        printf '  %s\n' "${C_GREEN}${GLYPH_OK}${C_RESET} Removed post-update hook ($dst_display)"
       else
-        note "Post-update hook is not installed (${dst/#$HOME/\~})"
+        note "Post-update hook is not installed ($dst_display)"
       fi
       ;;
     status)
-      if [[ -f $dst ]]; then
-        printf '  %s\n' "${C_GREEN}${GLYPH_OK}${C_RESET} Installed: ${dst/#$HOME/\~}"
+      if hook_owned "$dst"; then
+        printf '  %s\n' "${C_GREEN}${GLYPH_OK}${C_RESET} Installed: $dst_display"
+      elif [[ -e $dst || -L $dst ]]; then
+        warn "Existing hook is not owned by omasweep: $dst_display"
+        note "Inspect or move it before running oms hook install"
       else
-        note "Not installed (${dst/#$HOME/\~})"
+        note "Not installed ($dst_display)"
         note "Run oms hook install to enable it"
       fi
       ;;
