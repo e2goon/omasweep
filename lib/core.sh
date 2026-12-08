@@ -241,17 +241,37 @@ load_mounts() {
   return 0
 }
 
+# Returns 0 when dir is a mount point, contains a nested mount, or sits below a mount under $HOME.
 has_nested_mount() {
-  local dir=$1 real mp
-  [[ -e $dir ]] || return 1
+  local dir=${1%/} real hreal mp check_dev_path devs home_dev path_dev
+  [[ -e $dir || -L $dir ]] || return 1
+  hreal=$(home_real) || return 0
+  if [[ -L $dir ]]; then
+    real=$(canon_for_match "$dir") || return 0
+    real=${real%/}
+    check_dev_path=${real%/*}
+    [[ -n $check_dev_path ]] || check_dev_path=/
+  else
+    real=$(readlink -f -- "$dir" 2>/dev/null) || return 0
+    real=${real%/}
+    check_dev_path=$real
+  fi
+  [[ -n $real ]] || return 1
+  if [[ -n $hreal && $real == "$hreal"/* ]]; then
+    if devs=$(stat -c %d -- "$hreal" "$check_dev_path" 2>/dev/null); then
+      home_dev=${devs%%$'\n'*}
+      path_dev=${devs#*$'\n'}
+      [[ -n $home_dev && -n $path_dev && $path_dev != "$home_dev" ]] && return 0
+    fi
+  fi
   load_mounts
   ((${#MOUNT_POINTS[@]})) || return 1
-  real=$(readlink -f -- "$dir" 2>/dev/null) || return 1
-  real=${real%/}
-  [[ -n $real ]] || return 1
   for mp in "${MOUNT_POINTS[@]}"; do
     [[ -n $mp && $mp != / ]] || continue
     if [[ $mp == "$real" || $mp == "$real"/* ]]; then
+      return 0
+    fi
+    if [[ -n $hreal && $mp == "$hreal"/* && $real == "$mp"/* ]]; then
       return 0
     fi
   done
@@ -435,8 +455,12 @@ def is_protected(p):
 def has_mount(p):
     if p in mounts:
         return True
+    p_prefix = p + "/"
+    h_prefix = hreal + "/" if hreal != "/" else None
     for m in mounts:
-        if m == p or m.startswith(p + "/"):
+        if m == p or m.startswith(p_prefix):
+            return True
+        if h_prefix and m.startswith(h_prefix) and p.startswith(m + "/"):
             return True
     return False
 
@@ -464,19 +488,27 @@ def retry_writable(parent_fd, /, fn, *args, **kwargs):
         make_writable_fd(parent_fd)
         return fn(*args, **kwargs)
 
-def open_dir_nofollow(parent_fd, name):
+class MountBoundaryError(OSError):
+    pass
+
+def open_dir_nofollow(parent_fd, name, root_dev):
     try:
         return os.open(name, DIR_FLAGS, dir_fd=parent_fd)
     except PermissionError:
         pfd = os.open(name, PATH_FLAGS, dir_fd=parent_fd)
         try:
             st = os.fstat(pfd)
+            if st.st_dev != root_dev:
+                raise MountBoundaryError("crossed mount boundary")
             os.chmod(f"/proc/self/fd/{pfd}", (st.st_mode & 0o7777) | 0o700)
         finally:
             os.close(pfd)
         fd = os.open(name, DIR_FLAGS, dir_fd=parent_fd)
         fst = os.fstat(fd)
-        if fst.st_ino != st.st_ino or fst.st_dev != st.st_dev:
+        if fst.st_dev != root_dev:
+            os.close(fd)
+            raise MountBoundaryError("crossed mount boundary")
+        if fst.st_ino != st.st_ino:
             os.close(fd)
             raise OSError("directory changed during open")
         return fd
@@ -509,6 +541,11 @@ def rmtree_fd(dir_fd, cur_real, root_dev, top_level=False):
             failed = True
             continue
 
+        if st.st_dev != root_dev:
+            print(f"SKIPPED mount point {child_real}")
+            kept = True
+            continue
+
         if not stat.S_ISDIR(st.st_mode):
             try:
                 retry_writable(dir_fd, os.unlink, name, dir_fd=dir_fd)
@@ -521,13 +558,17 @@ def rmtree_fd(dir_fd, cur_real, root_dev, top_level=False):
                 print(f"REMOVED {child_real}")
             continue
 
-        if st.st_dev != root_dev or has_mount(child_real):
+        if has_mount(child_real):
             print(f"SKIPPED mount point {child_real}")
             kept = True
             continue
 
         try:
-            cfd = open_dir_nofollow(dir_fd, name)
+            cfd = open_dir_nofollow(dir_fd, name, root_dev)
+        except MountBoundaryError:
+            print(f"SKIPPED mount point {child_real}")
+            kept = True
+            continue
         except OSError:
             if top_level:
                 print(f"FAILED {child_real}")
@@ -536,7 +577,11 @@ def rmtree_fd(dir_fd, cur_real, root_dev, top_level=False):
 
         try:
             fst = os.fstat(cfd)
-            if fst.st_dev != root_dev or fd_real(cfd) != child_real:
+            if fst.st_dev != root_dev:
+                print(f"SKIPPED mount point {child_real}")
+                kept = True
+                continue
+            if fd_real(cfd) != child_real:
                 print(f"SKIPPED unsafe path {child_real}")
                 kept = True
                 continue
@@ -568,17 +613,36 @@ try:
     if fd_real(fd) != cur_real:
         print(f"SKIPPED unsafe path {target}")
         sys.exit(1)
+    root_dev = os.fstat(fd).st_dev
+    rel_real = "/".join(parts)
+    target_real = f"{cur_real}/{rel_real}"
+    if has_mount(target_real):
+        print(f"SKIPPED mount point {target}")
+        sys.exit(0)
     walk_parts = parts if mode == "clear" else parts[:-1]
     for part in walk_parts:
-        nfd = open_dir_nofollow(fd, part)
+        next_real = f"{cur_real}/{part}"
+        if next_real in mounts:
+            print(f"SKIPPED mount point {target}")
+            sys.exit(0)
+        st = os.lstat(part, dir_fd=fd)
+        if not stat.S_ISDIR(st.st_mode):
+            print(f"SKIPPED unsafe path {target}")
+            sys.exit(1)
+        if st.st_dev != root_dev:
+            print(f"SKIPPED mount point {target}")
+            sys.exit(0)
+        nfd = open_dir_nofollow(fd, part, root_dev)
         os.close(fd)
         fd = nfd
-        cur_real = f"{cur_real}/{part}"
+        cur_real = next_real
         if fd_real(fd) != cur_real:
             print(f"SKIPPED unsafe path {target}")
             sys.exit(1)
+        if os.fstat(fd).st_dev != root_dev:
+            print(f"SKIPPED mount point {target}")
+            sys.exit(0)
 
-    root_dev = os.fstat(fd).st_dev
     if mode == "clear":
         if has_mount(cur_real):
             print(f"SKIPPED mount point {target}")
@@ -595,9 +659,16 @@ try:
     if is_protected(leaf_real):
         print(f"SKIPPED protected {target}")
         sys.exit(0)
+    if has_mount(leaf_real):
+        print(f"SKIPPED mount point {target}")
+        sys.exit(0)
     try:
         st = os.lstat(leaf, dir_fd=fd)
     except FileNotFoundError:
+        sys.exit(0)
+
+    if st.st_dev != root_dev:
+        print(f"SKIPPED mount point {target}")
         sys.exit(0)
 
     if not stat.S_ISDIR(st.st_mode):
@@ -609,14 +680,13 @@ try:
         print(f"REMOVED {target}")
         sys.exit(0)
 
-    if st.st_dev != root_dev or has_mount(leaf_real):
-        print(f"SKIPPED mount point {target}")
-        sys.exit(0)
-
-    lfd = open_dir_nofollow(fd, leaf)
+    lfd = open_dir_nofollow(fd, leaf, root_dev)
     try:
         fst = os.fstat(lfd)
-        if fst.st_dev != root_dev or fd_real(lfd) != leaf_real:
+        if fst.st_dev != root_dev:
+            print(f"SKIPPED mount point {target}")
+            sys.exit(0)
+        if fd_real(lfd) != leaf_real:
             print(f"SKIPPED unsafe path {target}")
             sys.exit(1)
         kept, failed = rmtree_fd(lfd, leaf_real, root_dev, False)
@@ -634,6 +704,9 @@ try:
         print(f"FAILED {target}")
         sys.exit(1)
     print(f"REMOVED {target}")
+except MountBoundaryError:
+    print(f"SKIPPED mount point {target}")
+    sys.exit(0)
 except OSError:
     print(f"SKIPPED unsafe path {target}")
     sys.exit(1)

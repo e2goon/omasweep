@@ -744,6 +744,122 @@ check "_safe_delete_nofollow skips nested mount with empty whitelist" bash -c '
   test -f "$2/.cache/mounttest/keep/data" && test ! -e "$2/.cache/nomount/gone"
 ' _ "$ROOT" "$SANDBOX" "$WORK"
 
+printf '\nMounted ancestor safety\n'
+seed
+blob "$SANDBOX/.cache/Omacom/omawrite/qmlcache/a.qmlc" 10000
+blob "$SANDBOX/Work/mounted-proj/package.json" 10
+blob "$SANDBOX/Work/mounted-proj/node_modules/pkg.js" 10000
+find "$SANDBOX/Work/mounted-proj" -exec touch -h -d '90 days ago' {} +
+{
+  printf '1 1 0:1 / %s rw - ext4 /dev/sda1 rw\n' "$WORK"
+  printf '2 1 0:2 / %s rw - ext4 /dev/sda2 rw\n' "$SANDBOX"
+  printf '3 2 0:3 / %s rw - ext4 /dev/sda3 rw\n' "$SANDBOX/.cache/Omacom"
+  printf '4 2 0:4 / %s rw - ext4 /dev/sda4 rw\n' "$SANDBOX/Work/mounted-proj"
+} >"$WORK/ancestor_mountinfo"
+
+json_anc=$(OMS_TEST_MOUNTINFO="$WORK/ancestor_mountinfo" oms scan --json)
+check "scan does not offer cache beneath a mounted ancestor" jq -e '[.targets[] | select(.id == "qt-caches")] | length == 0' <<<"$json_anc"
+OMS_TEST_MOUNTINFO="$WORK/ancestor_mountinfo" oms clean --yes --all >/dev/null 2>&1
+check "normal home cleaning still sweeps when HOME itself is a mount" test ! -e "$SANDBOX/.cache/thumbnails/large"
+check "cache directory beneath a mounted ancestor survives sweep" test -f "$SANDBOX/.cache/Omacom/omawrite/qmlcache/a.qmlc"
+check "project artifact beneath a mounted ancestor survives sweep" test -f "$SANDBOX/Work/mounted-proj/node_modules/pkg.js"
+
+blob "$SANDBOX/.cache/mnt/sub/keep.txt" 10
+blob "$SANDBOX/.cache/mnt/sub/file.txt" 10
+ln -s "$SANDBOX/.cache/mnt/sub/file.txt" "$SANDBOX/.cache/mnt/sub/link.txt"
+blob "$SANDBOX/.cache/mnt-other/sub/trash.txt" 10
+{
+  printf '1 1 0:1 / %s rw - ext4 /dev/sda1 rw\n' "$WORK"
+  printf '2 1 0:2 / %s rw - ext4 /dev/sda2 rw\n' "$SANDBOX"
+  printf '3 2 0:3 / %s rw - ext4 /dev/sda3 rw\n' "$SANDBOX/.cache/mnt"
+} >"$WORK/unit_ancestor_mountinfo"
+
+run_core_with_mountinfo() {
+  local mountinfo=$1 no_oplog=$2
+  shift 2
+  (
+    export HOME=$SANDBOX XDG_STATE_HOME="$SANDBOX/.local/state" OMS_TEST_MOUNTINFO=$mountinfo
+    if [[ $no_oplog == 1 ]]; then
+      export OMS_NO_OPLOG=1
+    else
+      unset OMS_NO_OPLOG
+    fi
+    # shellcheck source=../lib/ui.sh
+    source "$ROOT/lib/ui.sh"
+    # shellcheck source=../lib/core.sh
+    source "$ROOT/lib/core.sh"
+    WHITELIST=() WHITELIST_MATCHES=() WHITELIST_CANON=()
+    "$@"
+  )
+}
+
+not_nested_mount() {
+  ! has_nested_mount "$1"
+}
+
+check_safe_delete_clear_ancestor() {
+  _safe_delete_nofollow clear "$1/.cache/mnt/sub"
+  _safe_delete_nofollow clear "$1/.cache/mnt-other/sub"
+  test -f "$1/.cache/mnt/sub/keep.txt" && test ! -e "$1/.cache/mnt-other/sub/trash.txt"
+}
+
+check_safe_delete_remove_ancestor() {
+  _safe_delete_nofollow remove "$1/.cache/mnt/sub"
+  _safe_delete_nofollow remove "$1/.cache/mnt/sub/file.txt"
+  test -f "$1/.cache/mnt/sub/keep.txt" && test -f "$1/.cache/mnt/sub/file.txt"
+}
+
+check_locked_ancestor_above_mount() {
+  local base=$1/.cache/locked-anc mode
+  _safe_delete_nofollow clear "$base/mnt/sub"
+  mode=$(stat -c '%a' "$base")
+  chmod 700 "$base"
+  test "$mode" -eq 0 && test -f "$base/mnt/sub/keep.txt"
+}
+
+check "has_nested_mount detects directory beneath mount below HOME" \
+  run_core_with_mountinfo "$WORK/unit_ancestor_mountinfo" 1 has_nested_mount "$SANDBOX/.cache/mnt/sub"
+check "has_nested_mount allows paths when only HOME and parent are mounts" \
+  run_core_with_mountinfo "$WORK/unit_ancestor_mountinfo" 1 not_nested_mount "$SANDBOX/.cache/thumbnails"
+check "has_nested_mount ignores shared-prefix sibling of a mount" \
+  run_core_with_mountinfo "$WORK/unit_ancestor_mountinfo" 1 not_nested_mount "$SANDBOX/.cache/mnt-other/sub"
+
+rm -f "$SANDBOX/.local/state/omasweep/operations.log"
+check "clear_contents skips directory beneath mounted ancestor" \
+  run_core_with_mountinfo "$WORK/unit_ancestor_mountinfo" 0 clear_contents "$SANDBOX/.cache/mnt/sub"
+check "clear_contents leaves files beneath mounted ancestor intact" \
+  test -f "$SANDBOX/.cache/mnt/sub/keep.txt"
+check "clear_contents logs SKIPPED mount point for mounted ancestor" \
+  grep -qF "SKIPPED mount point $SANDBOX/.cache/mnt/sub" "$SANDBOX/.local/state/omasweep/operations.log"
+
+rm -f "$SANDBOX/.local/state/omasweep/operations.log"
+check "remove_path skips directory beneath mounted ancestor" \
+  run_core_with_mountinfo "$WORK/unit_ancestor_mountinfo" 0 remove_path "$SANDBOX/.cache/mnt/sub"
+check "remove_path skips file beneath mounted ancestor" \
+  run_core_with_mountinfo "$WORK/unit_ancestor_mountinfo" 0 remove_path "$SANDBOX/.cache/mnt/sub/file.txt"
+check "remove_path skips symlink beneath mounted ancestor" \
+  run_core_with_mountinfo "$WORK/unit_ancestor_mountinfo" 0 remove_path "$SANDBOX/.cache/mnt/sub/link.txt"
+check "remove_path leaves entries beneath mounted ancestor intact" \
+  test -f "$SANDBOX/.cache/mnt/sub/keep.txt" -a -f "$SANDBOX/.cache/mnt/sub/file.txt" -a -L "$SANDBOX/.cache/mnt/sub/link.txt"
+check "remove_path logs SKIPPED mount point for mounted ancestor" \
+  grep -qF "SKIPPED mount point $SANDBOX/.cache/mnt/sub" "$SANDBOX/.local/state/omasweep/operations.log"
+
+check "_safe_delete_nofollow clear skips beneath mounted ancestor and clears normal sibling" \
+  run_core_with_mountinfo "$WORK/unit_ancestor_mountinfo" 1 check_safe_delete_clear_ancestor "$SANDBOX"
+
+check "_safe_delete_nofollow remove skips directory and file beneath mounted ancestor" \
+  run_core_with_mountinfo "$WORK/unit_ancestor_mountinfo" 1 check_safe_delete_remove_ancestor "$SANDBOX"
+
+blob "$SANDBOX/.cache/locked-anc/mnt/sub/keep.txt" 10
+chmod 000 "$SANDBOX/.cache/locked-anc"
+{
+  printf '1 1 0:1 / %s rw - ext4 /dev/sda1 rw\n' "$WORK"
+  printf '2 1 0:2 / %s rw - ext4 /dev/sda2 rw\n' "$SANDBOX"
+  printf '3 2 0:3 / %s rw - ext4 /dev/sda3 rw\n' "$SANDBOX/.cache/locked-anc/mnt"
+} >"$WORK/locked_ancestor_mountinfo"
+check "_safe_delete_nofollow does not chmod unreadable ancestor above a mount" \
+  run_core_with_mountinfo "$WORK/locked_ancestor_mountinfo" 1 check_locked_ancestor_above_mount "$SANDBOX"
+
 printf '\nUpdate floor\n'
 seed
 check "scan warns when / is below what omarchy update needs" grep -q "omarchy update needs" \
